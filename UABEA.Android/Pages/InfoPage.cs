@@ -25,6 +25,10 @@ public class InfoPage : UserControl
     private readonly ListBox fileList = new() { MinHeight = 120 };
     private readonly Button exportBtn = new() { Content = "Export selected", IsEnabled = false };
     private readonly Button openAssetsBtn = new() { Content = "Open assets of selected file", IsEnabled = false };
+    private readonly Button importBtn = new() { Content = "Import file into bundle" };
+    private readonly Button removeBtn = new() { Content = "Remove selected file", IsEnabled = false };
+    private readonly Button saveBundleBtn = new() { Content = "Save bundle as..." };
+    private readonly StackPanel bundleActions = new() { Spacing = 8, IsVisible = false };
     private readonly ProgressBar busy = new() { IsIndeterminate = true, IsVisible = false };
 
     public InfoPage()
@@ -55,7 +59,8 @@ public class InfoPage : UserControl
                     new TextBlock { Text = "Files inside", FontWeight = FontWeight.SemiBold },
                     fileList,
                     openAssetsBtn,
-                    exportBtn
+                    exportBtn,
+                    bundleActions
                 }
             }
         };
@@ -66,11 +71,25 @@ public class InfoPage : UserControl
         fileBtn.Click += async (_, _) => await DecompressAsync(true);
         cancelBtn.Click += (_, _) => { session.Close(); decompressPanel.IsVisible = false; };
         exportBtn.Click += async (_, _) => await ExportSelectedAsync();
+        bundleActions.Children.Add(importBtn);
+        bundleActions.Children.Add(removeBtn);
+        bundleActions.Children.Add(saveBundleBtn);
+        importBtn.Click += async (_, _) => await ImportFileAsync();
+        removeBtn.Click += (_, _) =>
+        {
+            if (fileList.SelectedItem is BundleWorkspaceItem it)
+            {
+                session.RemoveBundleFile(it);
+                session.SetStatus(TabId.Info, TabStatus.Ready, $"{session.FileName}: removed {it.Name}, not saved yet.");
+            }
+        };
+        saveBundleBtn.Click += async (_, _) => await SaveBundleAsync();
         openAssetsBtn.Click += async (_, _) => await OpenAssetsAsync();
         fileList.SelectionChanged += (_, _) =>
         {
             exportBtn.IsEnabled = fileList.SelectedItem != null;
             openAssetsBtn.IsEnabled = fileList.SelectedItem is BundleWorkspaceItem;
+            removeBtn.IsEnabled = fileList.SelectedItem is BundleWorkspaceItem;
         };
         session.TabChanged += t => { if (t == TabId.Info) Avalonia.Threading.Dispatcher.UIThread.Post(Refresh); };
         Refresh();
@@ -149,6 +168,73 @@ public class InfoPage : UserControl
         Refresh();
     }
 
+    private async Task ImportFileAsync()
+    {
+        var top = TopLevel.GetTopLevel(this);
+        if (top == null) return;
+        var picked = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Import file into bundle",
+            AllowMultiple = false,
+            FileTypeFilter = new[] { new FilePickerFileType("All files") { Patterns = new[] { "*" } } }
+        });
+        var file = picked.FirstOrDefault();
+        if (file == null) return;
+
+        SetBusy(true, "Reading " + file.Name + "...");
+        try
+        {
+            await using var src = await file.OpenReadAsync();
+            using var ms = new MemoryStream();
+            await src.CopyToAsync(ms);
+            session.ImportBundleFile(file.Name, ms.ToArray());
+            session.SetStatus(TabId.Info, TabStatus.Ready, $"{session.FileName}: imported {file.Name}, not saved yet.");
+        }
+        catch (Exception ex)
+        {
+            session.SetStatus(TabId.Info, TabStatus.Error, "Import failed: " + ex.Message);
+        }
+        SetBusy(false);
+        Refresh();
+    }
+
+    private async Task SaveBundleAsync()
+    {
+        var top = TopLevel.GetTopLevel(this);
+        if (top == null) return;
+        var dest = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Save bundle as...",
+            SuggestedFileName = session.FileName ?? "modified.bundle"
+        });
+        if (dest == null) return;
+
+        SetBusy(true, "Saving bundle...");
+        bool ok;
+        string? error = null;
+        try
+        {
+            await using var outStream = await dest.OpenWriteAsync();
+            try { outStream.SetLength(0); } catch { }
+            (ok, error) = await Task.Run(() =>
+            {
+                bool r = session.SaveBundleAs(outStream, out string? e);
+                return (r, e);
+            });
+        }
+        catch (Exception ex)
+        {
+            ok = false;
+            error = ex.Message;
+        }
+        SetBusy(false);
+        if (ok)
+            session.SetStatus(TabId.Info, TabStatus.Ready, $"Saved {dest.Name} (written uncompressed; compression comes in a later part).");
+        else
+            session.SetStatus(TabId.Info, TabStatus.Error, "Save failed: " + error);
+        Refresh();
+    }
+
     private async Task ExportSelectedAsync()
     {
         if (fileList.SelectedItem is not BundleWorkspaceItem item) return;
@@ -192,6 +278,9 @@ public class InfoPage : UserControl
             _ => new SolidColorBrush(Color.Parse("#22808080"))
         };
         closeBtn.IsEnabled = session.FileName != null;
+        bundleActions.IsVisible = session.Bundle != null && st != TabStatus.Disabled && session.BundleWorkspace.Files.Count >= 0
+                                  && session.FileType == DetectedFileType.BundleFile && session.FileName != null
+                                  && !decompressPanel.IsVisible;
 
         if (st == TabStatus.Ready && session.FileType == DetectedFileType.BundleFile)
             fileList.ItemsSource = session.BundleWorkspace.Files;

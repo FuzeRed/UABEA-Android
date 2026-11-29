@@ -35,6 +35,14 @@ public class AssetInfoPage : UserControl
     private readonly TextBlock viewerTitle = new() { FontWeight = FontWeight.Bold };
     private readonly Border confirm = new() { IsVisible = false, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(24), Padding = new Thickness(20), CornerRadius = new CornerRadius(12) };
 
+    private readonly Border editor = new() { IsVisible = false };
+    private readonly TextBox editorText = new() { AcceptsReturn = true, FontFamily = new FontFamily("monospace"), FontSize = 12 };
+    private readonly TextBlock editorTitle = new() { FontWeight = FontWeight.Bold, Foreground = Brushes.White };
+    private readonly TextBlock editorError = new() { Foreground = Brushes.OrangeRed, TextWrapping = TextWrapping.Wrap, IsVisible = false };
+    private readonly Button commitBtn = new() { Content = "Apply", IsEnabled = false };
+    private readonly TextBlock changeCount = new() { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.8 };
+    private readonly StackPanel toolbar = new() { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 4), IsVisible = false };
+
     private AssetRow? selected;
 
     public AssetInfoPage()
@@ -55,7 +63,7 @@ public class AssetInfoPage : UserControl
                     },
                     new TextBlock
                     {
-                        Text = $"{row.Type}  \u2022  ID {row.PathId}  \u2022  {FileUtils.GetFormattedByteSize(Math.Max(row.Size, 1))}",
+                        Text = $"{row.Type}  \u2022  ID {row.PathId}  \u2022  {FileUtils.GetFormattedByteSize(Math.Max(row.Size, 1))}" + (row.Modified ? "  \u2022  modified" : ""),
                         FontSize = 12, Opacity = 0.7
                     }
                 }
@@ -74,20 +82,26 @@ public class AssetInfoPage : UserControl
         var main = new Grid
         {
             Margin = new Thickness(16, 16, 16, 0),
-            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,*"),
-            Children = { header, sub, search, busyBar, list }
+            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto,*"),
+            Children = { header, sub, toolbar, search, busyBar, list }
         };
         Grid.SetRow(sub, 1);
-        Grid.SetRow(search, 2);
-        Grid.SetRow(busyBar, 3);
-        Grid.SetRow(list, 4);
+        Grid.SetRow(toolbar, 2);
+        Grid.SetRow(search, 3);
+        Grid.SetRow(busyBar, 4);
+        Grid.SetRow(list, 5);
         busyBar.Child = busyText;
+
+        commitBtn.Click += async (_, _) => await CommitAsync();
+        toolbar.Children.Add(commitBtn);
+        toolbar.Children.Add(changeCount);
 
         BuildSheet();
         BuildViewer();
+        BuildEditor();
         scrim.PointerPressed += (_, _) => CloseSheet();
 
-        Content = new Grid { Children = { main, scrim, sheet, confirm, viewer } };
+        Content = new Grid { Children = { main, scrim, sheet, confirm, viewer, editor } };
 
         session.TabChanged += t => { if (t == TabId.AssetInfo) Avalonia.Threading.Dispatcher.UIThread.Post(Reload); };
         Reload();
@@ -104,7 +118,20 @@ public class AssetInfoPage : UserControl
             ? $"{session.AssetSourceName} \u2014 {session.Rows.Count} assets. Tap an asset for actions."
             : session.GetMessage(TabId.AssetInfo);
         if (st == TabStatus.Error) sub.Text = session.GetMessage(TabId.AssetInfo);
+        UpdateToolbar();
         ApplyFilter();
+    }
+
+    private void UpdateToolbar()
+    {
+        bool has = session.Workspace != null;
+        toolbar.IsVisible = has;
+        if (!has) return;
+        bool bundle = session.IsBundleSession;
+        commitBtn.Content = bundle ? "Apply to bundle" : "Save as...";
+        commitBtn.IsEnabled = session.HasPendingAssetChanges;
+        int n = session.PendingAssetChanges;
+        changeCount.Text = n == 0 ? "No changes" : n + " change(s)" + (bundle ? " \u2014 apply, then save from Info" : "");
     }
 
     private void ApplyFilter()
@@ -140,8 +167,10 @@ public class AssetInfoPage : UserControl
                 Act("Export Raw", () => ExportAsync(false, false)),
                 Act("Export Dump (.txt)", () => ExportAsync(true, false)),
                 Act("Export Dump (.json)", () => ExportAsync(true, true)),
+                Act("Import Raw (.dat)", () => ImportAsync(false)),
+                Act("Import Dump (.txt / .json)", () => ImportAsync(true)),
+                Act("Edit Data", EditDataAsync),
                 Act("Remove", () => { ShowConfirm(); return Task.CompletedTask; }),
-                Act("Import Raw / Import Dump / Edit Data \u2014 Part 4", () => Task.CompletedTask, false),
                 Act("View Scene / Plugins \u2014 later parts", () => Task.CompletedTask, false),
                 Act("Close", () => { CloseSheet(); return Task.CompletedTask; })
             }
@@ -254,7 +283,7 @@ public class AssetInfoPage : UserControl
             if (selected != null)
             {
                 session.RemoveAsset(selected);
-                session.SetStatus(TabId.Info, TabStatus.Ready, session.GetMessage(TabId.Info));
+                UpdateToolbar();
             }
             confirm.IsVisible = false;
             CloseSheet();
@@ -273,6 +302,164 @@ public class AssetInfoPage : UserControl
             }
         };
         confirm.IsVisible = true;
+    }
+
+    // ---------- import / edit / save ----------
+
+    private async Task ImportAsync(bool dump)
+    {
+        if (selected == null) return;
+        var row = selected;
+        var top = TopLevel.GetTopLevel(this);
+        if (top == null) return;
+
+        var picked = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = dump ? "Open dump file" : "Open raw asset",
+            AllowMultiple = false,
+            FileTypeFilter = new[] { new FilePickerFileType("All files") { Patterns = new[] { "*" } } }
+        });
+        var file = picked.FirstOrDefault();
+        if (file == null) return;
+
+        CloseSheet();
+        SetBusy(true, "Importing " + file.Name + "...");
+        bool ok;
+        string? error = null;
+        try
+        {
+            await using var src = await file.OpenReadAsync();
+            // copy to memory so the importers get a normal seekable stream
+            var mem = new MemoryStream();
+            await src.CopyToAsync(mem);
+            mem.Position = 0;
+            bool json = file.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
+            (ok, error) = await Task.Run(() =>
+            {
+                string? e;
+                bool r = dump ? session.ImportDump(row, mem, json, out e) : session.ImportRaw(row, mem, out e);
+                return (r, e);
+            });
+        }
+        catch (Exception ex)
+        {
+            ok = false;
+            error = ex.Message;
+        }
+        SetBusy(false);
+        sub.Text = ok ? $"Imported into {row.Name}." : "Import failed: " + error;
+        UpdateToolbar();
+        ApplyFilter();
+    }
+
+    private async Task EditDataAsync()
+    {
+        if (selected == null) return;
+        var row = selected;
+        SetBusy(true, "Reading " + row.Name + "...");
+        string text;
+        try
+        {
+            text = await Task.Run(() => session.DumpToString(row));
+        }
+        catch (Exception ex)
+        {
+            SetBusy(false);
+            sub.Text = "Asset failed to deserialize: " + ex.Message;
+            return;
+        }
+        SetBusy(false);
+
+        editorTitle.Text = "Edit: " + row.Name;
+        editorText.Text = text;
+        editorError.IsVisible = false;
+        CloseSheet();
+        editor.IsVisible = true;
+    }
+
+    private void BuildEditor()
+    {
+        var cancel = new Button { Content = "Cancel" };
+        cancel.Click += (_, _) => editor.IsVisible = false;
+        var ok = new Button { Content = "Apply edits" };
+        ok.Click += async (_, _) =>
+        {
+            if (selected == null) return;
+            var row = selected;
+            string text = editorText.Text ?? "";
+            (bool good, string? err) = await Task.Run(() =>
+            {
+                bool r = session.ApplyEditedText(row, text, out string? e);
+                return (r, e);
+            });
+            if (!good)
+            {
+                editorError.Text = err ?? "Unknown error";
+                editorError.IsVisible = true;
+                return;
+            }
+            editor.IsVisible = false;
+            sub.Text = $"Edited {row.Name}.";
+            UpdateToolbar();
+            ApplyFilter();
+        };
+        var bar = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { ok, cancel } };
+        DockPanel.SetDock(btns, Dock.Right);
+        editorTitle.TextTrimming = TextTrimming.CharacterEllipsis;
+        editorTitle.VerticalAlignment = VerticalAlignment.Center;
+        bar.Children.Add(btns);
+        bar.Children.Add(editorTitle);
+
+        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*"), Margin = new Thickness(12) };
+        Grid.SetRow(editorError, 1);
+        Grid.SetRow(editorText, 2);
+        grid.Children.Add(bar);
+        grid.Children.Add(editorError);
+        grid.Children.Add(editorText);
+        editor.Child = grid;
+        editor.Background = new SolidColorBrush(Color.Parse("#FF202020"));
+    }
+
+    private async Task CommitAsync()
+    {
+        if (!session.HasPendingAssetChanges) return;
+        if (session.IsBundleSession)
+        {
+            if (!session.ApplyToBundle(out string? err))
+                sub.Text = "Apply failed: " + err;
+            return; // success flips the tab state via TabChanged -> Reload
+        }
+
+        var top = TopLevel.GetTopLevel(this);
+        if (top == null) return;
+        var dest = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Save as...",
+            SuggestedFileName = session.FileName ?? "modified.assets"
+        });
+        if (dest == null) return;
+
+        SetBusy(true, "Saving...");
+        string? error = null;
+        bool ok;
+        try
+        {
+            await using var outStream = await dest.OpenWriteAsync();
+            try { outStream.SetLength(0); } catch { }
+            (ok, error) = await Task.Run(() =>
+            {
+                bool r = session.SaveAssetsFileAs(outStream, out string? e);
+                return (r, e);
+            });
+        }
+        catch (Exception ex)
+        {
+            ok = false;
+            error = ex.Message;
+        }
+        SetBusy(false);
+        sub.Text = ok ? "Saved " + dest.Name : "Save failed: " + error;
     }
 
     // ---------- text viewer ----------

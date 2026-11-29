@@ -357,6 +357,215 @@ namespace UABEAvalonia
             return System.Text.Encoding.UTF8.GetString(ms.ToArray());
         }
 
+        // ---------------- Part 4: imports, edits, saving ----------------
+
+        public bool HasPendingAssetChanges => Workspace != null && Workspace.NewAssets.Count > 0;
+        public int PendingAssetChanges => Workspace?.NewAssets.Count ?? 0;
+        public bool IsBundleSession => Workspace != null && Workspace.fromBundle;
+
+        public bool HasBundleChanges =>
+            BundleWorkspace.RemovedFiles.Count > 0 ||
+            BundleWorkspace.Files.Any(f => f.IsModified || f.IsNew || f.Name != f.OriginalName);
+
+        private void ApplyReplacer(AssetRow row, byte[] data)
+        {
+            AssetContainer old = row.Cont;
+            AssetsReplacer replacer = AssetImportExport.CreateAssetReplacer(old, data);
+            Workspace!.AddReplacer(old.FileInstance, replacer, new MemoryStream(data));
+            if (Workspace.LoadedAssets.TryGetValue(old.AssetId, out AssetContainer? updated))
+                row.Cont = updated;
+            row.Size = data.Length;
+            row.Modified = true;
+            row.Removed = false;
+        }
+
+        public bool ImportRaw(AssetRow row, Stream src, out string? error)
+        {
+            error = null;
+            try
+            {
+                using var ms = new MemoryStream();
+                src.CopyTo(ms);
+                ApplyReplacer(row, ms.ToArray());
+                return true;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        public bool ImportDump(AssetRow row, Stream src, bool json, out string? error)
+        {
+            error = null;
+            try
+            {
+                using var sr = new StreamReader(src);
+                var importer = new AssetImportExport();
+                byte[]? bytes;
+                string? parseError;
+                if (json)
+                {
+                    AssetTypeTemplateField tempField = Workspace!.GetTemplateField(row.Cont);
+                    bytes = importer.ImportJsonAsset(tempField, sr, out parseError);
+                }
+                else
+                {
+                    bytes = importer.ImportTextAsset(sr, out parseError);
+                }
+                if (bytes == null)
+                {
+                    error = "Something went wrong when reading the dump file:\n" + parseError;
+                    return false;
+                }
+                ApplyReplacer(row, bytes);
+                return true;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        // Edit Data: text dump in, edited text back out
+        public bool ApplyEditedText(AssetRow row, string text, out string? error)
+        {
+            error = null;
+            try
+            {
+                using var ms = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(text));
+                using var sr = new StreamReader(ms);
+                var importer = new AssetImportExport();
+                byte[]? bytes = importer.ImportTextAsset(sr, out string? parseError);
+                if (bytes == null)
+                {
+                    error = "Problem with import:\n" + parseError;
+                    return false;
+                }
+                ApplyReplacer(row, bytes);
+                return true;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        private Dictionary<AssetsFileInstance, List<AssetsReplacer>> BuildFileReplacers()
+        {
+            var map = new Dictionary<AssetsFileInstance, List<AssetsReplacer>>();
+            foreach (var newAsset in Workspace!.NewAssets)
+            {
+                string fileName = newAsset.Key.fileName;
+                if (Workspace.LoadedFileLookup.TryGetValue(fileName.ToLower(), out AssetsFileInstance? file))
+                {
+                    if (!map.ContainsKey(file))
+                        map[file] = new List<AssetsReplacer>();
+                    map[file].Add(newAsset.Value);
+                }
+            }
+            return map;
+        }
+
+        // The picker gives us a (maybe non-seekable) stream, so write to a cache file first and copy over.
+        private static void WriteViaTemp(Action<Stream> write, Stream dest)
+        {
+            string tmp = Path.Combine(AppEnvironment.CacheDirectory, "save_" + Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                using (var fs = File.Open(tmp, FileMode.Create, FileAccess.ReadWrite))
+                    write(fs);
+                using (var rs = File.OpenRead(tmp))
+                    rs.CopyTo(dest);
+            }
+            finally
+            {
+                try { File.Delete(tmp); } catch { }
+            }
+        }
+
+        // Assets file opened directly (not from a bundle): save to a new file.
+        public bool SaveAssetsFileAs(Stream dest, out string? error)
+        {
+            error = null;
+            try
+            {
+                if (Workspace == null || AssetsFiles.Count == 0) { error = "Nothing to save."; return false; }
+                var map = BuildFileReplacers();
+                AssetsFileInstance file = AssetsFiles[0];
+                List<AssetsReplacer> replacers = map.TryGetValue(file, out var r) ? r : new List<AssetsReplacer>(0);
+                WriteViaTemp(fs =>
+                {
+                    using var w = new AssetsFileWriter(fs);
+                    file.file.Write(w, 0, replacers);
+                }, dest);
+                return true;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        // Bundle session: push edited assets back into the bundle (desktop: close InfoWindow).
+        public bool ApplyToBundle(out string? error)
+        {
+            error = null;
+            try
+            {
+                if (Workspace == null || !Workspace.fromBundle) { error = "Not editing a bundle."; return false; }
+                var map = BuildFileReplacers();
+                int count = 0;
+                foreach (AssetsFileInstance file in Workspace.GetChangedFiles())
+                {
+                    List<AssetsReplacer> replacers = map.TryGetValue(file, out var r) ? r : new List<AssetsReplacer>(0);
+                    byte[] data;
+                    using (var ms = new MemoryStream())
+                    using (var w = new AssetsFileWriter(ms))
+                    {
+                        file.file.Write(w, 0, replacers);
+                        data = ms.ToArray();
+                    }
+                    BundleWorkspace.AddOrReplaceFile(new MemoryStream(data), Path.GetFileName(file.path), true);
+                    Am.UnloadAssetsFile(file.path);
+                    count++;
+                }
+
+                Workspace = null;
+                Rows.Clear();
+                AssetSourceName = null;
+                SetStatus(TabId.AssetInfo, TabStatus.Idle, "Changes applied to the bundle. Open the file again from the Info tab to keep editing.");
+                SetStatus(TabId.Info, TabStatus.Ready, $"{FileName}: {count} file(s) changed, not saved yet. Use \"Save bundle as\".");
+                return true;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        public bool SaveBundleAs(Stream dest, out string? error)
+        {
+            error = null;
+            try
+            {
+                if (Bundle == null) { error = "No bundle open."; return false; }
+                List<BundleReplacer> replacers = BundleWorkspace.GetReplacers();
+                WriteViaTemp(fs =>
+                {
+                    using var w = new AssetsFileWriter(fs);
+                    Bundle.file.Write(w, replacers);
+                }, dest);
+                return true;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        // Info-tab file operations
+        public void ImportBundleFile(string name, byte[] data)
+        {
+            bool serialized = FileTypeDetector.DetectFileType(new AssetsFileReader(new MemoryStream(data)), 0) == DetectedFileType.AssetsFile;
+            BundleWorkspace.AddOrReplaceFile(new MemoryStream(data), name, serialized);
+        }
+
+        public void RemoveBundleFile(BundleWorkspaceItem item)
+        {
+            item.IsRemoved = true;
+            BundleWorkspace.RemovedFiles.Add(item.OriginalName);
+            BundleWorkspace.Files.Remove(item);
+            BundleWorkspace.FileLookup.Remove(item.Name);
+        }
+
+        public void RenameBundleFile(BundleWorkspaceItem item, string newName)
+        {
+            BundleWorkspace.RenameFile(item.Name, newName);
+        }
+
         public void RemoveAsset(AssetRow row)
         {
             Workspace!.AddReplacer(row.Cont.FileInstance, new AssetsRemover(row.PathId));
@@ -384,6 +593,7 @@ namespace UABEAvalonia
         public long PathId { get; set; }
         public int Size { get; set; }
         public bool Removed { get; set; }
+        public bool Modified { get; set; }
         public AssetContainer Cont { get; set; } = null!;
     }
 }
