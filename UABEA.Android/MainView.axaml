@@ -1,0 +1,10 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="UABEA.Android.MainView">
+  <Grid RowDefinitions="*,Auto">
+    <ContentControl x:Name="PageHost" Grid.Row="0"/>
+    <Border Grid.Row="1" BorderThickness="0,1,0,0" BorderBrush="#33808080">
+      <Grid x:Name="TabBar" ColumnDefinitions="*,*,*,*,*" Height="64"/>
+    </Border>
+  </Grid>
+</UserControl>

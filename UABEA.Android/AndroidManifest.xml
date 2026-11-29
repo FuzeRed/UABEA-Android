@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" android:installLocation="auto">
+  <uses-sdk android:minSdkVersion="24" />
+  <application android:label="UABEA" android:icon="@drawable/icon" android:largeHeap="true" android:requestLegacyExternalStorage="true" />
+  <!-- Files are opened through the system file picker (SAF), so no storage permission is needed yet. -->
+</manifest>
