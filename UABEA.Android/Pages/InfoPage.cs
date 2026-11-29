@@ -24,6 +24,7 @@ public class InfoPage : UserControl
     private readonly TextBlock decompressText = new() { TextWrapping = TextWrapping.Wrap };
     private readonly ListBox fileList = new() { MinHeight = 120 };
     private readonly Button exportBtn = new() { Content = "Export selected", IsEnabled = false };
+    private readonly Button openAssetsBtn = new() { Content = "Open assets of selected file", IsEnabled = false };
     private readonly ProgressBar busy = new() { IsIndeterminate = true, IsVisible = false };
 
     public InfoPage()
@@ -53,6 +54,7 @@ public class InfoPage : UserControl
                     decompressPanel,
                     new TextBlock { Text = "Files inside", FontWeight = FontWeight.SemiBold },
                     fileList,
+                    openAssetsBtn,
                     exportBtn
                 }
             }
@@ -64,7 +66,12 @@ public class InfoPage : UserControl
         fileBtn.Click += async (_, _) => await DecompressAsync(true);
         cancelBtn.Click += (_, _) => { session.Close(); decompressPanel.IsVisible = false; };
         exportBtn.Click += async (_, _) => await ExportSelectedAsync();
-        fileList.SelectionChanged += (_, _) => exportBtn.IsEnabled = fileList.SelectedItem != null;
+        openAssetsBtn.Click += async (_, _) => await OpenAssetsAsync();
+        fileList.SelectionChanged += (_, _) =>
+        {
+            exportBtn.IsEnabled = fileList.SelectedItem != null;
+            openAssetsBtn.IsEnabled = fileList.SelectedItem is BundleWorkspaceItem;
+        };
         session.TabChanged += t => { if (t == TabId.Info) Avalonia.Threading.Dispatcher.UIThread.Post(Refresh); };
         Refresh();
     }
@@ -128,6 +135,17 @@ public class InfoPage : UserControl
         SetBusy(false);
         if (!ok)
             session.SetStatus(TabId.Info, TabStatus.Error, session.LastError ?? "Decompression failed.");
+        Refresh();
+    }
+
+    private async Task OpenAssetsAsync()
+    {
+        if (fileList.SelectedItem is not BundleWorkspaceItem item) return;
+        SetBusy(true, "Loading assets of " + item.Name + "...");
+        bool ok = await Task.Run(() => session.OpenBundleItem(item));
+        SetBusy(false);
+        if (!ok)
+            session.SetStatus(TabId.AssetInfo, TabStatus.Error, session.LastError ?? "Could not open assets.");
         Refresh();
     }
 

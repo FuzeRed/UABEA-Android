@@ -3,9 +3,9 @@
 | Part | Scope | Status |
 |------|-------|--------|
 | 1 | Repo scaffold, Android head project, CI APK build, SAF file picker test | done |
-| 2 | `UABEA.Shared` core library; bottom-tab shell (Info / Asset Info / Textures / Import / Settings) with green status lights; Info tab opens bundles/assets files | this commit |
-| 3 | Asset Info tab: asset list + per-asset action sheet; Info tab import/rename/remove/save | next |
-| 4 | View Data, Export/Import Raw & Dump, Edit Data | |
+| 2 | `UABEA.Shared` core library; bottom-tab shell (Info / Asset Info / Textures / Import / Settings) with green status lights; Info tab opens bundles/assets files | done |
+| 3 | Asset Info tab: asset list, search, action sheet (View Data, Export Raw/Dump, Remove) | this commit |
+| 4 | Import Raw/Dump, Edit Data, Save/Save As, Info-tab import/rename/remove | next |
 | 5 | Remaining dialogs: Search, GoTo, Filter, Add Asset, Dependencies, ModMaker, LoadModPackage | |
 | 6 | Plugins linked statically (TextAsset, Font, AudioClip) | |
 | 7 | Texture plugin + native encoders (NDK build of TexToolWrap) | |
