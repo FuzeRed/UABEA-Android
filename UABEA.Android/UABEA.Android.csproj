@@ -11,6 +11,10 @@
     <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
     <RootNamespace>UABEA.Android</RootNamespace>
     <NuGetAudit>false</NuGetAudit>
+    <!-- no trimming: AssetsTools.NET, Newtonsoft and Avalonia XAML rely on reflection -->
+    <PublishTrimmed>false</PublishTrimmed>
+    <AndroidLinkMode>None</AndroidLinkMode>
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
   </PropertyGroup>
 
   <ItemGroup>
