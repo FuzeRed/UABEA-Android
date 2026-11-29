@@ -530,21 +530,56 @@ namespace UABEAvalonia
         }
 
         public bool SaveBundleAs(Stream dest, out string? error)
+            => SaveBundleAs(dest, AssetBundleCompressionType.None, null, out error);
+
+        // comp = None writes an uncompressed bundle; LZ4 / LZMA repack the result.
+        public bool SaveBundleAs(Stream dest, AssetBundleCompressionType comp, Action<float>? onProgress, out string? error)
         {
             error = null;
+            string? tmpUncompressed = null;
             try
             {
                 if (Bundle == null) { error = "No bundle open."; return false; }
                 List<BundleReplacer> replacers = BundleWorkspace.GetReplacers();
-                WriteViaTemp(fs =>
+
+                if (comp == AssetBundleCompressionType.None)
                 {
-                    using var w = new AssetsFileWriter(fs);
+                    WriteViaTemp(fs =>
+                    {
+                        using var w = new AssetsFileWriter(fs);
+                        Bundle.file.Write(w, replacers);
+                    }, dest);
+                    return true;
+                }
+
+                tmpUncompressed = Path.Combine(AppEnvironment.CacheDirectory, "pre_" + Guid.NewGuid().ToString("N") + ".tmp");
+                using (var fs = File.Open(tmpUncompressed, FileMode.Create, FileAccess.ReadWrite))
+                using (var w = new AssetsFileWriter(fs))
+                {
                     Bundle.file.Write(w, replacers);
+                }
+
+                WriteViaTemp(outFs =>
+                {
+                    using var rs = File.OpenRead(tmpUncompressed);
+                    var packed = new AssetBundleFile();
+                    packed.Read(new AssetsFileReader(rs));
+                    using var w2 = new AssetsFileWriter(outFs);
+                    packed.Pack(packed.Reader, w2, comp, true, new ProgressAdapter(onProgress));
+                    packed.Close();
                 }, dest);
                 return true;
             }
             catch (Exception ex) { error = ex.Message; return false; }
+            finally
+            {
+                if (tmpUncompressed != null)
+                    try { File.Delete(tmpUncompressed); } catch { }
+            }
         }
+
+        public List<string> GetAssetTypeNames()
+            => Rows.Select(r => r.Type).Distinct().OrderBy(t => t).ToList();
 
         // Info-tab file operations
         public void ImportBundleFile(string name, byte[] data)
@@ -595,5 +630,19 @@ namespace UABEAvalonia
         public bool Removed { get; set; }
         public bool Modified { get; set; }
         public AssetContainer Cont { get; set; } = null!;
+    }
+
+    internal class ProgressAdapter : IAssetBundleCompressProgress
+    {
+        private readonly Action<float>? callback;
+        private float last = -1;
+        public ProgressAdapter(Action<float>? callback) { this.callback = callback; }
+        public void SetProgress(float progress)
+        {
+            // throttle: the packer reports very often
+            if (callback == null || progress - last < 0.01f && progress < 1f) return;
+            last = progress;
+            callback(progress);
+        }
     }
 }

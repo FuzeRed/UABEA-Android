@@ -43,6 +43,12 @@ public class AssetInfoPage : UserControl
     private readonly TextBlock changeCount = new() { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.8 };
     private readonly StackPanel toolbar = new() { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 4), IsVisible = false };
 
+    private readonly ComboBox typeFilter = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly Button batchRawBtn = new() { Content = "Export shown (raw)" };
+    private readonly Button batchDumpBtn = new() { Content = "Export shown (dump)" };
+    private readonly StackPanel filters = new() { Spacing = 6 };
+    private bool updatingTypes;
+
     private AssetRow? selected;
 
     public AssetInfoPage()
@@ -83,14 +89,21 @@ public class AssetInfoPage : UserControl
         {
             Margin = new Thickness(16, 16, 16, 0),
             RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto,*"),
-            Children = { header, sub, toolbar, search, busyBar, list }
+            Children = { header, sub, toolbar, filters, busyBar, list }
         };
         Grid.SetRow(sub, 1);
         Grid.SetRow(toolbar, 2);
-        Grid.SetRow(search, 3);
+        Grid.SetRow(filters, 3);
         Grid.SetRow(busyBar, 4);
         Grid.SetRow(list, 5);
         busyBar.Child = busyText;
+
+        filters.Children.Add(search);
+        filters.Children.Add(typeFilter);
+        filters.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { batchRawBtn, batchDumpBtn } });
+        typeFilter.SelectionChanged += (_, _) => { if (!updatingTypes) ApplyFilter(); };
+        batchRawBtn.Click += async (_, _) => await BatchExportAsync(false);
+        batchDumpBtn.Click += async (_, _) => await BatchExportAsync(true);
 
         commitBtn.Click += async (_, _) => await CommitAsync();
         toolbar.Children.Add(commitBtn);
@@ -118,6 +131,13 @@ public class AssetInfoPage : UserControl
             ? $"{session.AssetSourceName} \u2014 {session.Rows.Count} assets. Tap an asset for actions."
             : session.GetMessage(TabId.AssetInfo);
         if (st == TabStatus.Error) sub.Text = session.GetMessage(TabId.AssetInfo);
+        updatingTypes = true;
+        var types = new List<string> { "All types" };
+        types.AddRange(session.GetAssetTypeNames());
+        typeFilter.ItemsSource = types;
+        typeFilter.SelectedIndex = 0;
+        updatingTypes = false;
+        filters.IsVisible = session.Workspace != null;
         UpdateToolbar();
         ApplyFilter();
     }
@@ -138,6 +158,8 @@ public class AssetInfoPage : UserControl
     {
         string q = (search.Text ?? "").Trim();
         IEnumerable<AssetRow> rows = session.Rows;
+        if (typeFilter.SelectedIndex > 0 && typeFilter.SelectedItem is string tf)
+            rows = rows.Where(r => r.Type == tf);
         if (q.Length > 0)
             rows = rows.Where(r =>
                 r.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
@@ -302,6 +324,50 @@ public class AssetInfoPage : UserControl
             }
         };
         confirm.IsVisible = true;
+    }
+
+    // ---------- batch export ----------
+
+    private async Task BatchExportAsync(bool dump)
+    {
+        var shown = (list.ItemsSource as IEnumerable<AssetRow>)?.Where(r => !r.Removed).ToList();
+        if (shown == null || shown.Count == 0) { sub.Text = "Nothing to export."; return; }
+        var top = TopLevel.GetTopLevel(this);
+        if (top == null) return;
+
+        var folders = await top.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "Export " + shown.Count + " assets to...",
+            AllowMultiple = false
+        });
+        var folder = folders.FirstOrDefault();
+        if (folder == null) return;
+
+        string ext = dump ? "txt" : "dat";
+        int done = 0, failed = 0;
+        foreach (AssetRow row in shown)
+        {
+            SetBusy(true, $"Exporting {done + failed + 1}/{shown.Count}...");
+            try
+            {
+                var file = await folder.CreateFileAsync(session.SuggestedFileName(row, ext));
+                if (file == null) { failed++; continue; }
+                await using var outStream = await file.OpenWriteAsync();
+                try { outStream.SetLength(0); } catch { }
+                await Task.Run(() =>
+                {
+                    if (dump) session.ExportDump(row, outStream, false);
+                    else session.ExportRaw(row, outStream);
+                });
+                done++;
+            }
+            catch
+            {
+                failed++;
+            }
+        }
+        SetBusy(false);
+        sub.Text = $"Exported {done} asset(s)" + (failed > 0 ? $", {failed} failed." : ".");
     }
 
     // ---------- import / edit / save ----------

@@ -7,6 +7,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using AssetsTools.NET;
 using UABEAvalonia;
 
 namespace UABEA.Android.Pages;
@@ -28,6 +29,11 @@ public class InfoPage : UserControl
     private readonly Button importBtn = new() { Content = "Import file into bundle" };
     private readonly Button removeBtn = new() { Content = "Remove selected file", IsEnabled = false };
     private readonly Button saveBundleBtn = new() { Content = "Save bundle as..." };
+    private readonly Button renameBtn = new() { Content = "Rename selected file", IsEnabled = false };
+    private readonly StackPanel renamePanel = new() { Spacing = 8, IsVisible = false };
+    private readonly TextBox renameBox = new() { Watermark = "New file name" };
+    private readonly ComboBox compressBox = new() { ItemsSource = new[] { "No compression", "LZ4 (faster, larger)", "LZMA (slower, smaller)" }, SelectedIndex = 1, HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly ProgressBar saveProgress = new() { Minimum = 0, Maximum = 1, IsVisible = false };
     private readonly StackPanel bundleActions = new() { Spacing = 8, IsVisible = false };
     private readonly ProgressBar busy = new() { IsIndeterminate = true, IsVisible = false };
 
@@ -72,8 +78,40 @@ public class InfoPage : UserControl
         cancelBtn.Click += (_, _) => { session.Close(); decompressPanel.IsVisible = false; };
         exportBtn.Click += async (_, _) => await ExportSelectedAsync();
         bundleActions.Children.Add(importBtn);
+        bundleActions.Children.Add(renameBtn);
+        bundleActions.Children.Add(renamePanel);
         bundleActions.Children.Add(removeBtn);
+        bundleActions.Children.Add(new TextBlock { Text = "Save with", Opacity = 0.7, Margin = new Thickness(0, 8, 0, 0) });
+        bundleActions.Children.Add(compressBox);
         bundleActions.Children.Add(saveBundleBtn);
+        bundleActions.Children.Add(saveProgress);
+
+        var renameOk = new Button { Content = "Rename" };
+        var renameCancel = new Button { Content = "Cancel" };
+        renamePanel.Children.Add(renameBox);
+        renamePanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { renameOk, renameCancel } });
+        renameBtn.Click += (_, _) =>
+        {
+            if (fileList.SelectedItem is BundleWorkspaceItem it)
+            {
+                renameBox.Text = it.Name;
+                renamePanel.IsVisible = true;
+            }
+        };
+        renameCancel.Click += (_, _) => renamePanel.IsVisible = false;
+        renameOk.Click += (_, _) =>
+        {
+            string name = (renameBox.Text ?? "").Trim();
+            if (fileList.SelectedItem is BundleWorkspaceItem it && name.Length > 0 && name != it.Name)
+            {
+                string old = it.Name;
+                session.RenameBundleFile(it, name);
+                fileList.ItemsSource = null;
+                fileList.ItemsSource = session.BundleWorkspace.Files;
+                session.SetStatus(TabId.Info, TabStatus.Ready, $"{session.FileName}: renamed {old} to {name}, not saved yet.");
+            }
+            renamePanel.IsVisible = false;
+        };
         importBtn.Click += async (_, _) => await ImportFileAsync();
         removeBtn.Click += (_, _) =>
         {
@@ -90,6 +128,7 @@ public class InfoPage : UserControl
             exportBtn.IsEnabled = fileList.SelectedItem != null;
             openAssetsBtn.IsEnabled = fileList.SelectedItem is BundleWorkspaceItem;
             removeBtn.IsEnabled = fileList.SelectedItem is BundleWorkspaceItem;
+            renameBtn.IsEnabled = fileList.SelectedItem is BundleWorkspaceItem;
         };
         session.TabChanged += t => { if (t == TabId.Info) Avalonia.Threading.Dispatcher.UIThread.Post(Refresh); };
         Refresh();
@@ -209,7 +248,16 @@ public class InfoPage : UserControl
         });
         if (dest == null) return;
 
-        SetBusy(true, "Saving bundle...");
+        var comp = compressBox.SelectedIndex switch
+        {
+            1 => AssetBundleCompressionType.LZ4,
+            2 => AssetBundleCompressionType.LZMA,
+            _ => AssetBundleCompressionType.None
+        };
+
+        SetBusy(true, comp == AssetBundleCompressionType.None ? "Saving bundle..." : "Compressing and saving bundle...");
+        saveProgress.Value = 0;
+        saveProgress.IsVisible = comp != AssetBundleCompressionType.None;
         bool ok;
         string? error = null;
         try
@@ -218,7 +266,8 @@ public class InfoPage : UserControl
             try { outStream.SetLength(0); } catch { }
             (ok, error) = await Task.Run(() =>
             {
-                bool r = session.SaveBundleAs(outStream, out string? e);
+                bool r = session.SaveBundleAs(outStream, comp, p =>
+                    Avalonia.Threading.Dispatcher.UIThread.Post(() => saveProgress.Value = p), out string? e);
                 return (r, e);
             });
         }
@@ -228,8 +277,9 @@ public class InfoPage : UserControl
             error = ex.Message;
         }
         SetBusy(false);
+        saveProgress.IsVisible = false;
         if (ok)
-            session.SetStatus(TabId.Info, TabStatus.Ready, $"Saved {dest.Name} (written uncompressed; compression comes in a later part).");
+            session.SetStatus(TabId.Info, TabStatus.Ready, $"Saved {dest.Name}.");
         else
             session.SetStatus(TabId.Info, TabStatus.Error, "Save failed: " + error);
         Refresh();
