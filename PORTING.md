@@ -10,8 +10,9 @@
 | 5b | Add Asset, Dependencies, batch import, mod packages (emip) | next |
 | 6 | TextAsset + Font plugins built in (import/export from the asset sheet) | done |
 | 6b | AudioClip plugin (FSB5 -> audio) | |
-| 7 | Textures tab: preview, PNG export (managed decode), PNG import for RGBA32/ARGB32/BGRA32/RGB24/Alpha8/R8/RGB565/DXT1/DXT5 | this commit |
+| 7 | Textures tab: preview, PNG export (managed decode), PNG import for RGBA32/ARGB32/BGRA32/RGB24/Alpha8/R8/RGB565/DXT1/DXT5 | done |
 | 7b | Native codecs for ETC/ASTC/PVRTC/crunch encode + crunch decode (needs Android builds of PVRTexLib/ISPC/crnlib), Switch swizzle | |
-| 8 | Android polish: scoped-storage paths, touch UI, release signing | |
+| 8 | Import tab: batch import from a folder (textures, raw, dumps, TextAsset/Font) | this commit |
+| 9 | AudioClip plugin; Add Asset, Dependencies, mod packages; release signing | |
 
 Key constraints: Avalonia on Android is single-view (no `Window`), file access is stream-based (SAF), no dynamic plugin DLL loading, no PublishAot, native libs need Android builds.

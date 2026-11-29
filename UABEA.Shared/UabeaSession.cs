@@ -735,6 +735,59 @@ namespace UABEAvalonia
             catch (Exception ex) { error = ex.Message; return false; }
         }
 
+        // ---------------- Part 8: batch import ----------------
+
+        public static string[] BatchExtensions(BatchMode mode) => mode switch
+        {
+            BatchMode.Textures => new[] { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tga", ".webp" },
+            BatchMode.Raw => new[] { ".dat" },
+            BatchMode.Dump => new[] { ".txt", ".json" },
+            _ => new[] { "*" } // plugin files keep their own extensions (.txt, .json, .ttf, .otf ...)
+        };
+
+        private static readonly System.Text.RegularExpressions.Regex PathIdRegex =
+            new System.Text.RegularExpressions.Regex(@"-(-?\d+)\.[^.]+$");
+
+        private bool RowFitsMode(AssetRow row, BatchMode mode) => mode switch
+        {
+            BatchMode.Textures => row.TypeId == TextureOps.Texture2DClassId,
+            BatchMode.Plugin => GetPluginKind(row) != PluginKind.None,
+            _ => true
+        };
+
+        // Files exported by this app are named "<name>-<assetsfile>-<pathId>.<ext>"; match on that path ID.
+        public AssetRow? MatchBatchFile(string fileName, BatchMode mode)
+        {
+            string ext = Path.GetExtension(fileName).ToLowerInvariant();
+            string[] allowed = BatchExtensions(mode);
+            if (allowed[0] != "*" && !allowed.Contains(ext))
+                return null;
+
+            var m = PathIdRegex.Match(fileName);
+            if (m.Success && long.TryParse(m.Groups[1].Value, out long pathId))
+            {
+                var hit = Rows.FirstOrDefault(r => r.PathId == pathId && !r.Removed && RowFitsMode(r, mode));
+                if (hit != null) return hit;
+            }
+
+            // fallback: file name without extension equals the asset name (only if unique)
+            string stem = Path.GetFileNameWithoutExtension(fileName);
+            var byName = Rows.Where(r => !r.Removed && r.Name == stem && RowFitsMode(r, mode)).Take(2).ToList();
+            return byName.Count == 1 ? byName[0] : null;
+        }
+
+        public bool ImportBatchItem(BatchMode mode, AssetRow row, Stream src, string fileName, out string? error)
+        {
+            switch (mode)
+            {
+                case BatchMode.Textures: return TextureOps.ImportImage(this, row, src, out error);
+                case BatchMode.Raw: return ImportRaw(row, src, out error);
+                case BatchMode.Dump:
+                    return ImportDump(row, src, fileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase), out error);
+                default: return PluginImport(row, src, out error);
+            }
+        }
+
         public void RemoveAsset(AssetRow row)
         {
             Workspace!.AddReplacer(row.Cont.FileInstance, new AssetsRemover(row.PathId));
@@ -753,6 +806,8 @@ namespace UABEAvalonia
     }
 
     public enum PluginKind { None, TextAsset, Font }
+
+    public enum BatchMode { Textures, Raw, Dump, Plugin }
 
     public class AssetRow
     {
