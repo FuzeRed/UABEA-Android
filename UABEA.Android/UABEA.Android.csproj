@@ -19,6 +19,14 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.11" />
   </ItemGroup>
 
+  <!-- HintPath references don't flow through ProjectReference, so the head needs them too -->
+  <ItemGroup>
+    <Reference Include="AssetsTools.NET"><HintPath>..\Libs\AssetsTools.NET.dll</HintPath></Reference>
+    <Reference Include="AssetsTools.NET.Cpp2IL"><HintPath>..\Libs\AssetsTools.NET.Cpp2IL.dll</HintPath></Reference>
+    <Reference Include="AssetsTools.NET.MonoCecil"><HintPath>..\Libs\AssetsTools.NET.MonoCecil.dll</HintPath></Reference>
+    <Reference Include="AssetsTools.NET.Texture"><HintPath>..\Libs\AssetsTools.NET.Texture.dll</HintPath></Reference>
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\UABEA.Shared\UABEA.Shared.csproj" />
     <AndroidAsset Include="..\ReleaseFiles\classdata.tpk" Link="Assets\classdata.tpk" />
