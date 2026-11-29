@@ -35,7 +35,7 @@ public partial class MainView : UserControl
 
         pages[TabId.Info] = new InfoPage();
         pages[TabId.AssetInfo] = new AssetInfoPage();
-        pages[TabId.Textures] = new PlaceholderPage("Textures", "Texture preview and batch import/export arrive in Part 7.");
+        pages[TabId.Textures] = new TexturesPage();
         pages[TabId.Import] = new PlaceholderPage("Import", "Batch import and mod packages arrive in Part 5.");
         pages[TabId.Settings] = new SettingsPage();
 

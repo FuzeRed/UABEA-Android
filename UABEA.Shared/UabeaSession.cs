@@ -257,6 +257,9 @@ namespace UABEAvalonia
 
                 Workspace = ws;
                 AssetSourceName = sourceName;
+                int texCount = Rows.Count(r => r.TypeId == TextureOps.Texture2DClassId);
+                SetStatus(TabId.Textures, texCount > 0 ? TabStatus.Ready : TabStatus.Idle,
+                    texCount > 0 ? $"{texCount} textures found" : "No Texture2D assets in this file.");
                 SetStatus(TabId.AssetInfo, TabStatus.Ready, $"{sourceName}: {Rows.Count} assets loaded");
                 return true;
             }
@@ -366,6 +369,9 @@ namespace UABEAvalonia
         public bool HasBundleChanges =>
             BundleWorkspace.RemovedFiles.Count > 0 ||
             BundleWorkspace.Files.Any(f => f.IsModified || f.IsNew || f.Name != f.OriginalName);
+
+        // used by TextureOps: replace an asset with already-serialized bytes
+        public void ReplaceAssetData(AssetRow row, byte[] data) => ApplyReplacer(row, data);
 
         private void ApplyReplacer(AssetRow row, byte[] data)
         {
@@ -523,6 +529,7 @@ namespace UABEAvalonia
                 Rows.Clear();
                 AssetSourceName = null;
                 SetStatus(TabId.AssetInfo, TabStatus.Idle, "Changes applied to the bundle. Open the file again from the Info tab to keep editing.");
+                SetStatus(TabId.Textures, TabStatus.Idle, "Open assets again to see textures.");
                 SetStatus(TabId.Info, TabStatus.Ready, $"{FileName}: {count} file(s) changed, not saved yet. Use \"Save bundle as\".");
                 return true;
             }
