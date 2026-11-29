@@ -601,6 +601,133 @@ namespace UABEAvalonia
             BundleWorkspace.RenameFile(item.Name, newName);
         }
 
+        // ---------------- Part 6: built-in plugins (TextAsset, Font) ----------------
+        // The desktop loads plugin DLLs at runtime, which Android can't do, so the same
+        // logic lives here and the UI offers it based on the asset type.
+
+        public PluginKind GetPluginKind(AssetRow row)
+        {
+            if (row.TypeId == (int)AssetClassID.TextAsset) return PluginKind.TextAsset;
+            if (row.TypeId == (int)AssetClassID.Font) return PluginKind.Font;
+            return PluginKind.None;
+        }
+
+        public string PluginExtension(AssetRow row)
+        {
+            switch (GetPluginKind(row))
+            {
+                case PluginKind.TextAsset:
+                {
+                    string ucont = row.Container;
+                    if (!string.IsNullOrEmpty(ucont) && Path.GetFileName(ucont) != Path.GetFileNameWithoutExtension(ucont))
+                        return Path.GetExtension(ucont).TrimStart('.');
+                    return "txt";
+                }
+                case PluginKind.Font:
+                {
+                    try
+                    {
+                        AssetTypeValueField? bf = GetByteArrayFont(row);
+                        byte[]? data = bf?["m_FontData.Array"].AsByteArray;
+                        if (data != null && data.Length >= 4 && IsDataOtf(data)) return "otf";
+                    }
+                    catch { }
+                    return "ttf";
+                }
+                default:
+                    return "dat";
+            }
+        }
+
+        private AssetTypeValueField? GetByteArrayFont(AssetRow row)
+        {
+            AssetContainer font = row.Cont;
+            AssetTypeTemplateField fontTemp = Workspace!.GetTemplateField(font);
+            AssetTypeTemplateField? fontData = fontTemp.Children.FirstOrDefault(f => f.Name == "m_FontData");
+            if (fontData == null)
+                return null;
+
+            // m_FontData.Array as a raw byte array
+            fontData.Children[0].ValueType = AssetValueType.ByteArray;
+            return fontTemp.MakeValue(font.FileReader, font.FilePosition);
+        }
+
+        private static bool IsDataOtf(byte[] d) => d[0] == 0x4f && d[1] == 0x54 && d[2] == 0x54 && d[3] == 0x4f;
+
+        public bool PluginExport(AssetRow row, Stream dest, out string? error)
+        {
+            error = null;
+            try
+            {
+                byte[] data;
+                switch (GetPluginKind(row))
+                {
+                    case PluginKind.TextAsset:
+                    {
+                        AssetTypeValueField? bf = Workspace!.GetBaseField(row.Cont);
+                        if (bf == null) { error = "Asset failed to deserialize."; return false; }
+                        data = bf["m_Script"].AsByteArray;
+                        break;
+                    }
+                    case PluginKind.Font:
+                    {
+                        AssetTypeValueField? bf = GetByteArrayFont(row);
+                        data = bf?["m_FontData.Array"].AsByteArray ?? Array.Empty<byte>();
+                        if (data.Length == 0)
+                        {
+                            error = "This font does not use m_FontData. It cannot be exported as a ttf or otf.";
+                            return false;
+                        }
+                        break;
+                    }
+                    default:
+                        error = "No plugin for this asset type.";
+                        return false;
+                }
+                dest.Write(data, 0, data.Length);
+                return true;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        public bool PluginImport(AssetRow row, Stream src, out string? error)
+        {
+            error = null;
+            try
+            {
+                using var ms = new MemoryStream();
+                src.CopyTo(ms);
+                byte[] data = ms.ToArray();
+
+                byte[] saved;
+                switch (GetPluginKind(row))
+                {
+                    case PluginKind.TextAsset:
+                    {
+                        AssetTypeValueField? bf = Workspace!.GetBaseField(row.Cont);
+                        if (bf == null) { error = "Asset failed to deserialize."; return false; }
+                        bf["m_Script"].AsByteArray = data;
+                        saved = bf.WriteToByteArray();
+                        break;
+                    }
+                    case PluginKind.Font:
+                    {
+                        AssetTypeValueField? bf = GetByteArrayFont(row);
+                        if (bf == null) { error = "This font has no m_FontData field."; return false; }
+                        bf["m_FontData.Array"].AsByteArray = data;
+                        saved = bf.WriteToByteArray();
+                        break;
+                    }
+                    default:
+                        error = "No plugin for this asset type.";
+                        return false;
+                }
+                ApplyReplacer(row, saved);
+                return true;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
         public void RemoveAsset(AssetRow row)
         {
             Workspace!.AddReplacer(row.Cont.FileInstance, new AssetsRemover(row.PathId));
@@ -617,6 +744,8 @@ namespace UABEAvalonia
             SetStatus(TabId.Import, TabStatus.Idle);
         }
     }
+
+    public enum PluginKind { None, TextAsset, Font }
 
     public class AssetRow
     {

@@ -49,6 +49,8 @@ public class AssetInfoPage : UserControl
     private readonly StackPanel filters = new() { Spacing = 6 };
     private bool updatingTypes;
 
+    private readonly StackPanel pluginPanel = new() { Spacing = 6 };
+
     private AssetRow? selected;
 
     public AssetInfoPage()
@@ -193,7 +195,8 @@ public class AssetInfoPage : UserControl
                 Act("Import Dump (.txt / .json)", () => ImportAsync(true)),
                 Act("Edit Data", EditDataAsync),
                 Act("Remove", () => { ShowConfirm(); return Task.CompletedTask; }),
-                Act("View Scene / Plugins \u2014 later parts", () => Task.CompletedTask, false),
+                pluginPanel,
+                Act("View Scene \u2014 later part", () => Task.CompletedTask, false),
                 Act("Close", () => { CloseSheet(); return Task.CompletedTask; })
             }
         };
@@ -213,8 +216,110 @@ public class AssetInfoPage : UserControl
         sheetInfo.Text = $"Type: {row.Type} (0x{row.TypeId:X8})\nPath ID: {row.PathId}\nFile ID: {row.FileId}\n" +
                          $"Size: {row.Size} bytes" + (row.Container.Length > 0 ? $"\nContainer: {row.Container}" : "") +
                          (row.Removed ? "\nMarked for removal" : "");
+        BuildPluginButtons(row);
         scrim.IsVisible = true;
         sheet.IsVisible = true;
+    }
+
+    private void BuildPluginButtons(AssetRow row)
+    {
+        pluginPanel.Children.Clear();
+        string? label = session.GetPluginKind(row) switch
+        {
+            PluginKind.TextAsset => "." + session.PluginExtension(row),
+            PluginKind.Font => ".ttf/.otf",
+            _ => null
+        };
+        if (label == null) return;
+
+        var exp = new Button { Content = "Export " + label, HorizontalAlignment = HorizontalAlignment.Stretch };
+        exp.Click += async (_, _) => await PluginExportAsync();
+        var imp = new Button { Content = "Import " + label, HorizontalAlignment = HorizontalAlignment.Stretch };
+        imp.Click += async (_, _) => await PluginImportAsync();
+        pluginPanel.Children.Add(exp);
+        pluginPanel.Children.Add(imp);
+    }
+
+    private async Task PluginExportAsync()
+    {
+        if (selected == null) return;
+        var row = selected;
+        var top = TopLevel.GetTopLevel(this);
+        if (top == null) return;
+
+        string ext = session.PluginExtension(row);
+        var dest = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Save as...",
+            SuggestedFileName = session.SuggestedFileName(row, ext),
+            DefaultExtension = ext
+        });
+        if (dest == null) return;
+
+        CloseSheet();
+        SetBusy(true, "Exporting " + row.Name + "...");
+        string? error = null;
+        bool ok;
+        try
+        {
+            await using var outStream = await dest.OpenWriteAsync();
+            try { outStream.SetLength(0); } catch { }
+            (ok, error) = await Task.Run(() =>
+            {
+                bool r = session.PluginExport(row, outStream, out string? e);
+                return (r, e);
+            });
+        }
+        catch (Exception ex)
+        {
+            ok = false;
+            error = ex.Message;
+        }
+        SetBusy(false);
+        sub.Text = ok ? "Exported " + dest.Name : "Export failed: " + error;
+    }
+
+    private async Task PluginImportAsync()
+    {
+        if (selected == null) return;
+        var row = selected;
+        var top = TopLevel.GetTopLevel(this);
+        if (top == null) return;
+
+        var picked = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Open file",
+            AllowMultiple = false,
+            FileTypeFilter = new[] { new FilePickerFileType("All files") { Patterns = new[] { "*" } } }
+        });
+        var file = picked.FirstOrDefault();
+        if (file == null) return;
+
+        CloseSheet();
+        SetBusy(true, "Importing " + file.Name + "...");
+        string? error = null;
+        bool ok;
+        try
+        {
+            await using var src = await file.OpenReadAsync();
+            var mem = new MemoryStream();
+            await src.CopyToAsync(mem);
+            mem.Position = 0;
+            (ok, error) = await Task.Run(() =>
+            {
+                bool r = session.PluginImport(row, mem, out string? e);
+                return (r, e);
+            });
+        }
+        catch (Exception ex)
+        {
+            ok = false;
+            error = ex.Message;
+        }
+        SetBusy(false);
+        sub.Text = ok ? $"Imported {file.Name} into {row.Name}." : "Import failed: " + error;
+        UpdateToolbar();
+        ApplyFilter();
     }
 
     private void CloseSheet()

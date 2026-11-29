@@ -6,9 +6,10 @@
 | 2 | `UABEA.Shared` core library; bottom-tab shell (Info / Asset Info / Textures / Import / Settings) with green status lights; Info tab opens bundles/assets files | done |
 | 3 | Asset Info tab: asset list, search, action sheet (View Data, Export Raw/Dump, Remove) | done |
 | 4 | Import Raw/Dump, Edit Data, Apply/Save As, Info-tab import/remove, Save bundle as | done |
-| 5 | Rename bundle files, LZ4/LZMA save, type filter, batch export to folder | this commit |
+| 5 | Rename bundle files, LZ4/LZMA save, type filter, batch export to folder | done |
 | 5b | Add Asset, Dependencies, batch import, mod packages (emip) | next |
-| 6 | Plugins linked statically (TextAsset, Font, AudioClip) | |
+| 6 | TextAsset + Font plugins built in (import/export from the asset sheet) | this commit |
+| 6b | AudioClip plugin (FSB5 -> audio) | |
 | 7 | Texture plugin + native encoders (NDK build of TexToolWrap) | |
 | 8 | Android polish: scoped-storage paths, touch UI, release signing | |
 
