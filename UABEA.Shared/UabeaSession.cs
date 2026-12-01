@@ -616,6 +616,9 @@ namespace UABEAvalonia
         {
             if (row.TypeId == (int)AssetClassID.TextAsset) return PluginKind.TextAsset;
             if (row.TypeId == (int)AssetClassID.Font) return PluginKind.Font;
+            if (row.TypeId == (int)AssetClassID.AudioClip) return PluginKind.AudioClip;
+            if (row.TypeId == MeshOps.MeshClassId) return PluginKind.Mesh;
+            if (row.TypeId == MeshOps.GameObjectClassId) return PluginKind.GameObject;
             return PluginKind.None;
         }
 
@@ -641,6 +644,11 @@ namespace UABEAvalonia
                     catch { }
                     return "ttf";
                 }
+                case PluginKind.AudioClip:
+                    return AudioOps.ExtensionFor(this, row);
+                case PluginKind.Mesh:
+                case PluginKind.GameObject:
+                    return "obj";
                 default:
                     return "dat";
             }
@@ -666,6 +674,13 @@ namespace UABEAvalonia
             error = null;
             try
             {
+                if (GetPluginKind(row) == PluginKind.AudioClip)
+                    return AudioOps.Export(this, row, dest, out error);
+                if (GetPluginKind(row) == PluginKind.Mesh)
+                    return MeshOps.ExportMeshObj(this, row, dest, out error);
+                if (GetPluginKind(row) == PluginKind.GameObject)
+                    return MeshOps.ExportGameObjectObj(this, row, dest, out error);
+
                 byte[] data;
                 switch (GetPluginKind(row))
                 {
@@ -697,11 +712,18 @@ namespace UABEAvalonia
             catch (Exception ex) { error = ex.Message; return false; }
         }
 
-        public bool PluginImport(AssetRow row, Stream src, out string? error)
+        public bool PluginImport(AssetRow row, Stream src, out string? error, string? fileName = null)
         {
             error = null;
             try
             {
+                if (GetPluginKind(row) == PluginKind.AudioClip)
+                    return AudioOps.Import(this, row, src, fileName, out error);
+                if (GetPluginKind(row) == PluginKind.Mesh)
+                    return MeshOps.ImportMeshObj(this, row, src, out error);
+                if (GetPluginKind(row) == PluginKind.GameObject)
+                    return MeshOps.ImportGameObjectObj(this, row, src, out error);
+
                 using var ms = new MemoryStream();
                 src.CopyTo(ms);
                 byte[] data = ms.ToArray();
@@ -784,7 +806,7 @@ namespace UABEAvalonia
                 case BatchMode.Raw: return ImportRaw(row, src, out error);
                 case BatchMode.Dump:
                     return ImportDump(row, src, fileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase), out error);
-                default: return PluginImport(row, src, out error);
+                default: return PluginImport(row, src, out error, fileName);
             }
         }
 
@@ -805,7 +827,7 @@ namespace UABEAvalonia
         }
     }
 
-    public enum PluginKind { None, TextAsset, Font }
+    public enum PluginKind { None, TextAsset, Font, AudioClip, Mesh, GameObject }
 
     public enum BatchMode { Textures, Raw, Dump, Plugin }
 

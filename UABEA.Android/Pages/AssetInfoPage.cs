@@ -224,17 +224,24 @@ public class AssetInfoPage : UserControl
     private void BuildPluginButtons(AssetRow row)
     {
         pluginPanel.Children.Clear();
-        string? label = session.GetPluginKind(row) switch
+        var kind = session.GetPluginKind(row);
+        if (kind == PluginKind.None) return;
+        string exportLabel = kind switch
         {
             PluginKind.TextAsset => "." + session.PluginExtension(row),
             PluginKind.Font => ".ttf/.otf",
-            _ => null
+            _ => "audio (." + session.PluginExtension(row) + ")"
         };
-        if (label == null) return;
+        string importLabel = kind switch
+        {
+            PluginKind.TextAsset => "." + session.PluginExtension(row),
+            PluginKind.Font => ".ttf/.otf",
+            _ => "audio / replace (wav, ogg, mp3)"
+        };
 
-        var exp = new Button { Content = "Export " + label, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var exp = new Button { Content = "Export " + exportLabel, HorizontalAlignment = HorizontalAlignment.Stretch };
         exp.Click += async (_, _) => await PluginExportAsync();
-        var imp = new Button { Content = "Import " + label, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var imp = new Button { Content = "Import " + importLabel, HorizontalAlignment = HorizontalAlignment.Stretch };
         imp.Click += async (_, _) => await PluginImportAsync();
         pluginPanel.Children.Add(exp);
         pluginPanel.Children.Add(imp);
@@ -307,7 +314,7 @@ public class AssetInfoPage : UserControl
             mem.Position = 0;
             (ok, error) = await Task.Run(() =>
             {
-                bool r = session.PluginImport(row, mem, out string? e);
+                bool r = session.PluginImport(row, mem, out string? e, file.Name);
                 return (r, e);
             });
         }

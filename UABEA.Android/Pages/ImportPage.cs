@@ -25,7 +25,7 @@ public class ImportPage : UserControl
             "Textures (png, jpg, tga...)",
             "Raw assets (.dat)",
             "Dumps (.txt / .json)",
-            "TextAsset / Font files"
+            "TextAsset / Font / Audio / Model (.obj) files"
         },
         SelectedIndex = 0,
         HorizontalAlignment = HorizontalAlignment.Stretch
