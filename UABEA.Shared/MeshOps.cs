@@ -201,6 +201,7 @@ namespace UABEAvalonia
                 int chPos = 0, chNrm = 1;
                 int chUv0 = major >= 2018 ? 4 : 3;
 
+                string? chErr = null; // local functions can't touch the out parameter directly
                 float[]? ReadCh(int ch, int wantDim)
                 {
                     if (ch >= nCh || cDim[ch] == 0) return null;
@@ -212,7 +213,7 @@ namespace UABEAvalonia
                         for (int d = 0; d < wantDim && d < dim; d++)
                         {
                             long at = b + d * sz;
-                            if (at + sz > data.LongLength) { error = "Vertex data is truncated."; return null; }
+                            if (at + sz > data.LongLength) { chErr = "Vertex data is truncated."; return null; }
                             o[v * wantDim + d] = ReadComp(data, (int)at, cFmt[ch]);
                         }
                     }
@@ -220,9 +221,10 @@ namespace UABEAvalonia
                 }
 
                 float[]? pos = ReadCh(chPos, 3);
-                if (pos == null) { error = error ?? "Mesh has no position channel."; return null; }
+                if (pos == null) { error = chErr ?? "Mesh has no position channel."; return null; }
                 float[]? nrm = ReadCh(chNrm, 3);
                 float[]? uv = ReadCh(chUv0, 2);
+                if (chErr != null) { error = chErr; return null; }
 
                 // indices
                 byte[] ib = GetBytes(bf["m_IndexBuffer"]);
