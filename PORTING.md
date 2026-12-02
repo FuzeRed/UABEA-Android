@@ -15,6 +15,7 @@
 | 8 | Import tab: batch import from a folder (textures, raw, dumps, TextAsset/Font) | done |
 | 9 | AudioClip export + audio replace (wav/ogg/mp3 -> PCM16 FSB5 inside the bundle) | this commit |
 | 10 | Models: Mesh and GameObject export to OBJ, replace Mesh from OBJ (static meshes); decoder checked against AssetStudio (all vertex formats, compressed meshes) | this commit |
-| 11 | Add Asset, Dependencies, mod packages; release signing; glTF/skinned meshes | |
+| 11 | glTF/GLB export: hierarchy, materials + textures, skinned meshes (no animations yet) | this commit |
+| 12 | Add Asset, Dependencies, mod packages; release signing; animations | |
 
 Key constraints: Avalonia on Android is single-view (no `Window`), file access is stream-based (SAF), no dynamic plugin DLL loading, no PublishAot, native libs need Android builds.

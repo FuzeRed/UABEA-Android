@@ -19,6 +19,9 @@ namespace UABEAvalonia
         public float[]? UV;                             // xy
         public List<int[]> Subs = new();                // triangle index lists, one per submesh
         public bool HadSkin;
+        public float[]? W;                              // 4 blend weights per vertex
+        public int[]? J;                                // 4 bone indices per vertex
+        public float[]? BindPoses;                      // 16 floats per bone, as serialised (column-major)
     }
 
     // Mesh / GameObject <-> Wavefront OBJ.
@@ -269,6 +272,7 @@ namespace UABEAvalonia
                 bool compressed = !bf["m_MeshCompression"].IsDummy && bf["m_MeshCompression"].AsInt != 0;
 
                 float[]? pos = null, nrm = null, uv = null;
+                float[]? skW = null; int[]? skJ = null;
                 uint[] allIdx;
                 int vertexCount;
                 bool idx32;
@@ -316,6 +320,32 @@ namespace UABEAvalonia
                     }
                     if (cm["m_Normals.m_NumItems"].AsUInt > 0)
                         nrm = UnpackUnitVectors(cm["m_Normals"], cm["m_NormalSigns"], 3, false);
+
+                    if (cm["m_Weights.m_NumItems"].AsUInt > 0)
+                    {
+                        int[] weights = UnpackInts(cm["m_Weights"]);
+                        int[] boneIdx = UnpackInts(cm["m_BoneIndices"]);
+                        skW = new float[vertexCount * 4];
+                        skJ = new int[vertexCount * 4];
+                        int bonePos = 0, bonePosIdx = 0, j = 0, sum = 0;
+                        for (int i = 0; i < weights.Length && bonePos < vertexCount; i++)
+                        {
+                            skW[bonePos * 4 + j] = weights[i] / 31.0f;
+                            skJ[bonePos * 4 + j] = boneIdx[bonePosIdx++];
+                            j++;
+                            sum += weights[i];
+                            if (sum >= 31)
+                            {
+                                bonePos++; j = 0; sum = 0;
+                            }
+                            else if (j == 3)
+                            {
+                                skW[bonePos * 4 + j] = (31 - sum) / 31.0f;
+                                skJ[bonePos * 4 + j] = boneIdx[bonePosIdx++];
+                                bonePos++; j = 0; sum = 0;
+                            }
+                        }
+                    }
 
                     int[] tri = UnpackInts(cm["m_Triangles"]);
                     allIdx = new uint[tri.Length];
@@ -386,6 +416,17 @@ namespace UABEAvalonia
                     if (pos == null) { error = chErr ?? "Mesh has no position channel."; return null; }
                     nrm = ReadCh(chNrm, 3);
                     uv = ReadCh(chUv0, 2);
+                    if (major >= 2018 && nCh > 13)
+                    {
+                        float[]? w = ReadCh(12, 4);
+                        float[]? jf = ReadCh(13, 4);
+                        if (w != null && jf != null)
+                        {
+                            skW = w;
+                            skJ = new int[jf.Length];
+                            for (int i = 0; i < jf.Length; i++) skJ[i] = (int)jf[i];
+                        }
+                    }
                     if (chErr != null) { error = chErr; return null; }
 
                     byte[] ib = GetBytes(bf["m_IndexBuffer"]);
@@ -455,11 +496,24 @@ namespace UABEAvalonia
                 bool skin = false;
                 if (!bf["m_BindPose.Array"].IsDummy && bf["m_BindPose.Array"].Children.Count > 0) skin = true;
 
+                float[]? bind = null;
+                var bp = bf["m_BindPose.Array"];
+                if (!bp.IsDummy && bp.Children.Count > 0)
+                {
+                    bind = new float[bp.Children.Count * 16];
+                    for (int b = 0; b < bp.Children.Count; b++)
+                    {
+                        var kids = bp.Children[b].Children;
+                        for (int k = 0; k < 16 && k < kids.Count; k++) bind[b * 16 + k] = kids[k].AsFloat;
+                    }
+                }
+
                 return new MeshData
                 {
                     Name = bf["m_Name"].AsString,
                     VertexCount = vertexCount,
-                    P = pos!, N = nrm, UV = uv, Subs = subs, HadSkin = skin
+                    P = pos!, N = nrm, UV = uv, Subs = subs, HadSkin = skin,
+                    W = skW, J = skJ, BindPoses = bind
                 };
             }
             catch (Exception ex)
@@ -531,7 +585,7 @@ namespace UABEAvalonia
 
         // ---------------- GameObject helpers ----------------
 
-        private static AssetRow? ResolveRow(UabeaSession s, AssetContainer from, AssetTypeValueField pptr)
+        internal static AssetRow? ResolveRow(UabeaSession s, AssetContainer from, AssetTypeValueField pptr)
         {
             if (pptr.IsDummy) return null;
             if (pptr["m_FileID"].AsInt != 0) return null; // only same-file references
@@ -540,7 +594,7 @@ namespace UABEAvalonia
             return s.Rows.FirstOrDefault(r => r.PathId == pathId && r.Cont.FileInstance == from.FileInstance);
         }
 
-        private static IEnumerable<AssetRow> ComponentsOf(UabeaSession s, AssetRow go, AssetTypeValueField goField)
+        internal static IEnumerable<AssetRow> ComponentsOf(UabeaSession s, AssetRow go, AssetTypeValueField goField)
         {
             foreach (var comp in goField["m_Component.Array"].Children)
             {
@@ -551,7 +605,7 @@ namespace UABEAvalonia
             }
         }
 
-        private static AssetRow? MeshRowOfGameObject(UabeaSession s, AssetRow go)
+        internal static AssetRow? MeshRowOfGameObject(UabeaSession s, AssetRow go)
         {
             AssetTypeValueField? gf = s.Workspace!.GetBaseField(go.Cont);
             if (gf == null) return null;
@@ -566,7 +620,7 @@ namespace UABEAvalonia
             return null;
         }
 
-        private static Matrix4x4 LocalMatrix(AssetTypeValueField tf)
+        internal static Matrix4x4 LocalMatrix(AssetTypeValueField tf)
         {
             var t = new Vector3(tf["m_LocalPosition.x"].AsFloat, tf["m_LocalPosition.y"].AsFloat, tf["m_LocalPosition.z"].AsFloat);
             var sc = new Vector3(tf["m_LocalScale.x"].AsFloat, tf["m_LocalScale.y"].AsFloat, tf["m_LocalScale.z"].AsFloat);
@@ -589,11 +643,11 @@ namespace UABEAvalonia
             return m;
         }
 
-        private static AssetRow? TransformOf(UabeaSession s, AssetRow go, AssetTypeValueField gf)
+        internal static AssetRow? TransformOf(UabeaSession s, AssetRow go, AssetTypeValueField gf)
             => ComponentsOf(s, go, gf).FirstOrDefault(c => c.TypeId == TransformClassId);
 
         // all GameObjects in the hierarchy under (and including) the given one
-        private static void CollectHierarchy(UabeaSession s, AssetRow go, List<AssetRow> acc, int depth)
+        internal static void CollectHierarchy(UabeaSession s, AssetRow go, List<AssetRow> acc, int depth)
         {
             if (depth > 64 || acc.Contains(go)) return;
             acc.Add(go);

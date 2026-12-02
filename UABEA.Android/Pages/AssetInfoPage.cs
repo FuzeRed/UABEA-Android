@@ -244,7 +244,53 @@ public class AssetInfoPage : UserControl
         var imp = new Button { Content = "Import " + importLabel, HorizontalAlignment = HorizontalAlignment.Stretch };
         imp.Click += async (_, _) => await PluginImportAsync();
         pluginPanel.Children.Add(exp);
+        if (model)
+        {
+            var glb = new Button { Content = "Export model with materials (.glb)", HorizontalAlignment = HorizontalAlignment.Stretch };
+            glb.Click += async (_, _) => await ExportGlbAsync();
+            pluginPanel.Children.Add(glb);
+        }
         pluginPanel.Children.Add(imp);
+    }
+
+    private async Task ExportGlbAsync()
+    {
+        if (selected == null) return;
+        var row = selected;
+        var top = TopLevel.GetTopLevel(this);
+        if (top == null) return;
+
+        var dest = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Save model",
+            SuggestedFileName = session.SuggestedFileName(row, "glb"),
+            DefaultExtension = "glb"
+        });
+        if (dest == null) return;
+
+        CloseSheet();
+        SetBusy(true, "Building model...");
+        string? error = null;
+        bool ok;
+        try
+        {
+            await using var outStream = await dest.OpenWriteAsync();
+            try { outStream.SetLength(0); } catch { }
+            (ok, error) = await Task.Run(() =>
+            {
+                bool r = session.ExportModelGlb(row, outStream, out string? e);
+                return (r, e);
+            });
+        }
+        catch (Exception ex)
+        {
+            ok = false;
+            error = ex.Message;
+        }
+        SetBusy(false);
+        sub.Text = ok
+            ? "Exported " + dest.Name + (session.LastExportNote != null ? "\n" + session.LastExportNote : "")
+            : "Export failed: " + error;
     }
 
     private async Task PluginExportAsync()

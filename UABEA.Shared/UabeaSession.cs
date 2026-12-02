@@ -712,6 +712,22 @@ namespace UABEAvalonia
             catch (Exception ex) { error = ex.Message; return false; }
         }
 
+        // Mesh / GameObject -> .glb with hierarchy, materials, textures and skins
+        public string? LastExportNote { get; private set; }
+
+        public bool ExportModelGlb(AssetRow row, Stream dest, out string? error)
+        {
+            LastExportNote = null;
+            bool ok;
+            string? note;
+            if (row.TypeId == MeshOps.MeshClassId)
+                ok = ModelGlb.ExportMesh(this, row, dest, out error, out note);
+            else
+                ok = ModelGlb.ExportGameObject(this, row, dest, out error, out note);
+            LastExportNote = note;
+            return ok;
+        }
+
         public bool PluginImport(AssetRow row, Stream src, out string? error, string? fileName = null)
         {
             error = null;
