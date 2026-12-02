@@ -52,6 +52,13 @@ namespace UABEAvalonia
             if (ib == null || vd == null || ds == null) return null;
             MarkBytes(ib);
             MarkBytes(ds);
+            var cm = T(temp, "m_CompressedMesh");
+            if (cm != null)
+                foreach (var packed in cm.Children)
+                {
+                    var d = T(packed, "m_Data");
+                    if (d != null) MarkBytes(d);
+                }
             return temp.MakeValue(cont.FileReader, cont.FilePosition);
         }
 
@@ -83,15 +90,25 @@ namespace UABEAvalonia
 
         // ---------------- mesh decode ----------------
 
+        // Normalised formats (2019+ numbering): 0 float,1 half,2 unorm8,3 snorm8,4 unorm16,5 snorm16,
+        // 6 uint8,7 sint8,8 uint16,9 sint16,10 uint32,11 sint32
         private static int FormatSize(int fmt) => fmt switch
         {
             0 => 4, 1 => 2, 2 => 1, 3 => 1, 4 => 2, 5 => 2, 6 => 1, 7 => 1, 8 => 2, 9 => 2, 10 => 4, 11 => 4, _ => 4
         };
 
-        // before 2019 the vertex format enum was shorter: float, half, unorm8(color), byte, uint32
         private static int NormalizeFormat(int fmt, int major)
         {
             if (major >= 2019) return fmt;
+            if (major >= 2017) // 2017-2018: float,half,color,unorm8,snorm8,unorm16,snorm16,uint8,sint8,uint16,sint16,uint32,sint32
+            {
+                return fmt switch
+                {
+                    0 => 0, 1 => 1, 2 => 2, 3 => 2, 4 => 3, 5 => 4, 6 => 5, 7 => 6, 8 => 7, 9 => 8, 10 => 9, 11 => 10, 12 => 11,
+                    _ => fmt
+                };
+            }
+            // before 2017: float, half, color, byte, uint32
             return fmt switch { 0 => 0, 1 => 1, 2 => 2, 3 => 6, 4 => 10, _ => fmt };
         }
 
@@ -151,6 +168,94 @@ namespace UABEAvalonia
             return buf;
         }
 
+        // --- packed vectors (compressed meshes), ported from AssetStudio ---
+
+        private static float[] UnpackFloats(AssetTypeValueField pv, int itemCountInChunk, int chunkStride, int start = 0, int numChunks = -1)
+        {
+            byte[] data = GetBytes(pv["m_Data"]);
+            int bitSize = pv["m_BitSize"].AsInt;
+            uint numItems = pv["m_NumItems"].AsUInt;
+            float range = pv["m_Range"].AsFloat, startV = pv["m_Start"].AsFloat;
+
+            int bitPos = bitSize * start;
+            int indexPos = bitPos / 8;
+            bitPos %= 8;
+
+            float scale = 1.0f / range;
+            if (numChunks == -1) numChunks = (int)numItems / itemCountInChunk;
+            int end = chunkStride * numChunks / 4;
+            var o = new List<float>();
+            for (int index = 0; index != end; index += chunkStride / 4)
+            {
+                for (int i = 0; i < itemCountInChunk; ++i)
+                {
+                    uint x = 0;
+                    int bits = 0;
+                    while (bits < bitSize)
+                    {
+                        x |= (uint)((data[indexPos] >> bitPos) << bits);
+                        int num = Math.Min(bitSize - bits, 8 - bitPos);
+                        bitPos += num;
+                        bits += num;
+                        if (bitPos == 8) { indexPos++; bitPos = 0; }
+                    }
+                    x &= (uint)(1 << bitSize) - 1u;
+                    o.Add(x / (scale * ((1 << bitSize) - 1)) + startV);
+                }
+            }
+            return o.ToArray();
+        }
+
+        private static int[] UnpackInts(AssetTypeValueField pv)
+        {
+            byte[] data = GetBytes(pv["m_Data"]);
+            int bitSize = pv["m_BitSize"].AsInt;
+            uint numItems = pv["m_NumItems"].AsUInt;
+            var o = new int[numItems];
+            int indexPos = 0, bitPos = 0;
+            for (int i = 0; i < numItems; i++)
+            {
+                int bits = 0;
+                o[i] = 0;
+                while (bits < bitSize)
+                {
+                    o[i] |= (data[indexPos] >> bitPos) << bits;
+                    int num = Math.Min(bitSize - bits, 8 - bitPos);
+                    bitPos += num;
+                    bits += num;
+                    if (bitPos == 8) { indexPos++; bitPos = 0; }
+                }
+                o[i] &= (1 << bitSize) - 1;
+            }
+            return o;
+        }
+
+        private static float[] UnpackUnitVectors(AssetTypeValueField packed, AssetTypeValueField signs, int outDim, bool tangent)
+        {
+            float[] d = UnpackFloats(packed, 2, 8);
+            int[] sg = UnpackInts(signs);
+            int count = (int)packed["m_NumItems"].AsUInt / 2;
+            var o = new float[count * outDim];
+            for (int i = 0; i < count; i++)
+            {
+                float x = d[i * 2], y = d[i * 2 + 1];
+                float zsqr = 1 - x * x - y * y;
+                float z;
+                if (zsqr >= 0f) z = (float)Math.Sqrt(zsqr);
+                else
+                {
+                    var n = new Vector3(x, y, 0);
+                    if (n.LengthSquared() > 0) n = Vector3.Normalize(n);
+                    x = n.X; y = n.Y; z = n.Z;
+                }
+                int sgn = tangent ? sg[i * 2] : sg[i];
+                if (sgn == 0) z = -z;
+                o[i * outDim] = x; o[i * outDim + 1] = y; o[i * outDim + 2] = z;
+                if (outDim == 4) o[i * outDim + 3] = sg[i * 2 + 1] > 0 ? 1f : -1f;
+            }
+            return o;
+        }
+
         public static MeshData? Decode(UabeaSession s, AssetContainer cont, out string? error)
         {
             error = null;
@@ -160,95 +265,161 @@ namespace UABEAvalonia
                 AssetTypeValueField? bf = GetMeshField(ws, cont);
                 if (bf == null) { error = "This Mesh uses an unsupported (older) layout."; return null; }
 
-                if (!bf["m_MeshCompression"].IsDummy && bf["m_MeshCompression"].AsInt != 0)
-                { error = "Compressed meshes aren't supported yet."; return null; }
-
                 int major = UnityMajor(s, cont);
-                int vertexCount = (int)bf["m_VertexData.m_VertexCount"].AsUInt;
-                var data = GetBytes(bf["m_VertexData.m_DataSize"]);
-                byte[]? ext = ReadStreamData(s, bf, cont, out string? extErr);
-                if (extErr != null) { error = extErr; return null; }
-                if (ext != null && ext.Length > 0) data = ext;
-                if (vertexCount == 0 || data.Length == 0) { error = "Mesh has no vertex data."; return null; }
+                bool compressed = !bf["m_MeshCompression"].IsDummy && bf["m_MeshCompression"].AsInt != 0;
 
-                var chArr = bf["m_VertexData.m_Channels.Array"].Children;
-                int nCh = chArr.Count;
-                var cStream = new int[nCh]; var cOff = new int[nCh]; var cFmt = new int[nCh]; var cDim = new int[nCh];
-                int streamCount = 0;
-                for (int i = 0; i < nCh; i++)
-                {
-                    cStream[i] = chArr[i]["stream"].AsInt;
-                    cOff[i] = chArr[i]["offset"].AsInt;
-                    cFmt[i] = NormalizeFormat(chArr[i]["format"].AsInt, major);
-                    cDim[i] = chArr[i]["dimension"].AsInt & 0xF;
-                    if (cDim[i] > 0) streamCount = Math.Max(streamCount, cStream[i] + 1);
-                }
-
-                var stride = new int[streamCount];
-                for (int i = 0; i < nCh; i++)
-                    if (cDim[i] > 0)
-                        stride[cStream[i]] = Math.Max(stride[cStream[i]], cOff[i] + cDim[i] * FormatSize(cFmt[i]));
-
-                var streamOffset = new long[streamCount];
-                long cur = 0;
-                for (int st = 0; st < streamCount; st++)
-                {
-                    streamOffset[st] = cur;
-                    cur += (long)vertexCount * stride[st];
-                    cur = (cur + 15) & ~15L;
-                }
-
-                int chPos = 0, chNrm = 1;
-                int chUv0 = major >= 2018 ? 4 : 3;
-
-                string? chErr = null; // local functions can't touch the out parameter directly
-                float[]? ReadCh(int ch, int wantDim)
-                {
-                    if (ch >= nCh || cDim[ch] == 0) return null;
-                    int st = cStream[ch], dim = cDim[ch], sz = FormatSize(cFmt[ch]);
-                    var o = new float[vertexCount * wantDim];
-                    for (int v = 0; v < vertexCount; v++)
-                    {
-                        long b = streamOffset[st] + (long)v * stride[st] + cOff[ch];
-                        for (int d = 0; d < wantDim && d < dim; d++)
-                        {
-                            long at = b + d * sz;
-                            if (at + sz > data.LongLength) { chErr = "Vertex data is truncated."; return null; }
-                            o[v * wantDim + d] = ReadComp(data, (int)at, cFmt[ch]);
-                        }
-                    }
-                    return o;
-                }
-
-                float[]? pos = ReadCh(chPos, 3);
-                if (pos == null) { error = chErr ?? "Mesh has no position channel."; return null; }
-                float[]? nrm = ReadCh(chNrm, 3);
-                float[]? uv = ReadCh(chUv0, 2);
-                if (chErr != null) { error = chErr; return null; }
-
-                // indices
-                byte[] ib = GetBytes(bf["m_IndexBuffer"]);
+                float[]? pos = null, nrm = null, uv = null;
+                uint[] allIdx;
+                int vertexCount;
                 bool idx32;
                 if (!bf["m_IndexFormat"].IsDummy) idx32 = bf["m_IndexFormat"].AsInt == 1;
                 else if (!bf["m_Use16BitIndices"].IsDummy) idx32 = bf["m_Use16BitIndices"].AsInt == 0;
-                else { error = "Can't tell the index format of this mesh."; return null; }
+                else idx32 = false;
 
+                if (compressed)
+                {
+                    var cm = bf["m_CompressedMesh"];
+                    if (cm.IsDummy) { error = "Compressed mesh data is missing."; return null; }
+                    if (cm["m_Vertices.m_NumItems"].AsUInt == 0) { error = "Compressed mesh has no vertices."; return null; }
+
+                    vertexCount = (int)cm["m_Vertices.m_NumItems"].AsUInt / 3;
+                    pos = UnpackFloats(cm["m_Vertices"], 3, 12);
+
+                    if (cm["m_UV.m_NumItems"].AsUInt > 0)
+                    {
+                        uint uvInfo = cm["m_UVInfo"].IsDummy ? 0 : cm["m_UVInfo"].AsUInt;
+                        if (uvInfo != 0)
+                        {
+                            int srcOffset = 0;
+                            for (int u = 0; u < 8; u++)
+                            {
+                                uint bits = (uvInfo >> (u * 4)) & 0xF;
+                                if ((bits & 4) == 0) continue;
+                                int dim = 1 + (int)(bits & 3);
+                                if (u == 0)
+                                {
+                                    float[] raw = UnpackFloats(cm["m_UV"], dim, dim * 4, srcOffset, vertexCount);
+                                    uv = new float[vertexCount * 2];
+                                    for (int v = 0; v < vertexCount; v++)
+                                    {
+                                        uv[v * 2] = raw[v * dim];
+                                        uv[v * 2 + 1] = dim > 1 ? raw[v * dim + 1] : 0;
+                                    }
+                                }
+                                srcOffset += dim * vertexCount;
+                            }
+                        }
+                        else
+                        {
+                            uv = UnpackFloats(cm["m_UV"], 2, 8, 0, vertexCount);
+                        }
+                    }
+                    if (cm["m_Normals.m_NumItems"].AsUInt > 0)
+                        nrm = UnpackUnitVectors(cm["m_Normals"], cm["m_NormalSigns"], 3, false);
+
+                    int[] tri = UnpackInts(cm["m_Triangles"]);
+                    allIdx = new uint[tri.Length];
+                    for (int i = 0; i < tri.Length; i++) allIdx[i] = (uint)tri[i];
+                    idx32 = false; // firstByte of compressed meshes counts 2 bytes per index
+                }
+                else
+                {
+                    vertexCount = (int)bf["m_VertexData.m_VertexCount"].AsUInt;
+                    var data = GetBytes(bf["m_VertexData.m_DataSize"]);
+                    byte[]? ext = ReadStreamData(s, bf, cont, out string? extErr);
+                    if (extErr != null) { error = extErr; return null; }
+                    if (ext != null && ext.Length > 0) data = ext;
+                    if (vertexCount == 0 || data.Length == 0) { error = "Mesh has no vertex data."; return null; }
+
+                    var chArr = bf["m_VertexData.m_Channels.Array"].Children;
+                    int nCh = chArr.Count;
+                    var cStream = new int[nCh]; var cOff = new int[nCh]; var cFmt = new int[nCh]; var cDim = new int[nCh];
+                    int streamCount = 0;
+                    for (int i = 0; i < nCh; i++)
+                    {
+                        cStream[i] = chArr[i]["stream"].AsInt;
+                        cOff[i] = chArr[i]["offset"].AsInt;
+                        cFmt[i] = NormalizeFormat(chArr[i]["format"].AsInt, major);
+                        cDim[i] = chArr[i]["dimension"].AsInt & 0xF;
+                        if (major < 2018 && i == 2 && chArr[i]["format"].AsInt == 2) cDim[i] = 4; // old colour channel
+                        if (cDim[i] > 0) streamCount = Math.Max(streamCount, cStream[i] + 1);
+                    }
+
+                    // stride = sum of channel sizes in the stream (same as AssetStudio)
+                    var stride = new int[streamCount];
+                    for (int i = 0; i < nCh; i++)
+                        if (cDim[i] > 0)
+                            stride[cStream[i]] += cDim[i] * FormatSize(cFmt[i]);
+
+                    var streamOffset = new long[streamCount];
+                    long cur = 0;
+                    for (int st = 0; st < streamCount; st++)
+                    {
+                        streamOffset[st] = cur;
+                        cur += (long)vertexCount * stride[st];
+                        cur = (cur + 15) & ~15L;
+                    }
+
+                    int chPos = 0, chNrm = 1;
+                    int chUv0 = major >= 2018 ? 4 : 3;
+
+                    string? chErr = null; // local functions can't touch the out parameter directly
+                    float[]? ReadCh(int ch, int wantDim)
+                    {
+                        if (ch >= nCh || cDim[ch] == 0) return null;
+                        int st = cStream[ch], dim = cDim[ch], sz = FormatSize(cFmt[ch]);
+                        var o = new float[vertexCount * wantDim];
+                        for (int v = 0; v < vertexCount; v++)
+                        {
+                            long b = streamOffset[st] + (long)v * stride[st] + cOff[ch];
+                            for (int d = 0; d < wantDim && d < dim; d++)
+                            {
+                                long at = b + d * sz;
+                                if (at + sz > data.LongLength) { chErr = "Vertex data is truncated."; return null; }
+                                o[v * wantDim + d] = ReadComp(data, (int)at, cFmt[ch]);
+                            }
+                        }
+                        return o;
+                    }
+
+                    pos = ReadCh(chPos, 3);
+                    if (pos == null) { error = chErr ?? "Mesh has no position channel."; return null; }
+                    nrm = ReadCh(chNrm, 3);
+                    uv = ReadCh(chUv0, 2);
+                    if (chErr != null) { error = chErr; return null; }
+
+                    byte[] ib = GetBytes(bf["m_IndexBuffer"]);
+                    int isz0 = idx32 ? 4 : 2;
+                    allIdx = new uint[ib.Length / isz0];
+                    for (int i = 0; i < allIdx.Length; i++)
+                        allIdx[i] = idx32 ? BitConverter.ToUInt32(ib, i * 4) : BitConverter.ToUInt16(ib, i * 2);
+                }
+
+                // ---- submeshes -> triangle lists
+                int isz = idx32 ? 4 : 2;
                 var subs = new List<int[]>();
                 foreach (var sm in bf["m_SubMeshes.Array"].Children)
                 {
-                    uint firstByte = sm["firstByte"].AsUInt;
+                    long firstIndex = sm["firstByte"].AsUInt / isz;
                     int count = (int)sm["indexCount"].AsUInt;
                     int topology = sm["topology"].AsInt;
                     long baseVertex = sm["baseVertex"].IsDummy ? 0 : sm["baseVertex"].AsUInt;
                     if (baseVertex > int.MaxValue) baseVertex -= 1L << 32; // stored unsigned, can be negative
 
+                    if (firstIndex + count > allIdx.LongLength) count = (int)Math.Max(0, allIdx.LongLength - firstIndex);
+
                     var raw = new int[count];
+                    bool baseOk = true, zeroOk = true;
                     for (int i = 0; i < count; i++)
                     {
-                        long at = firstByte + (long)i * (idx32 ? 4 : 2);
-                        if (at + (idx32 ? 4 : 2) > ib.LongLength) { error = "Index data is truncated."; return null; }
-                        raw[i] = (idx32 ? (int)BitConverter.ToUInt32(ib, (int)at) : BitConverter.ToUInt16(ib, (int)at)) + (int)baseVertex;
+                        long idx = allIdx[firstIndex + i];
+                        raw[i] = (int)idx;
+                        if (idx + baseVertex < 0 || idx + baseVertex >= vertexCount) baseOk = false;
+                        if (idx >= vertexCount) zeroOk = false;
                     }
+                    // AssetStudio ignores baseVertex; apply it only when that is what keeps indices valid
+                    if (baseVertex != 0 && baseOk && !zeroOk)
+                        for (int i = 0; i < count; i++) raw[i] += (int)baseVertex;
 
                     var tris = new List<int>();
                     if (topology == 0)
@@ -262,7 +433,7 @@ namespace UABEAvalonia
                             int a = raw[i], b = raw[i + 1], c = raw[i + 2];
                             if (a == b || b == c || a == c) continue;
                             if ((i & 1) == 0) { tris.Add(a); tris.Add(b); tris.Add(c); }
-                            else { tris.Add(a); tris.Add(c); tris.Add(b); }
+                            else { tris.Add(b); tris.Add(a); tris.Add(c); }
                         }
                     }
                     else if (topology == 2) // quads
@@ -288,7 +459,7 @@ namespace UABEAvalonia
                 {
                     Name = bf["m_Name"].AsString,
                     VertexCount = vertexCount,
-                    P = pos, N = nrm, UV = uv, Subs = subs, HadSkin = skin
+                    P = pos!, N = nrm, UV = uv, Subs = subs, HadSkin = skin
                 };
             }
             catch (Exception ex)
@@ -300,7 +471,7 @@ namespace UABEAvalonia
 
         // ---------------- OBJ export ----------------
 
-        private static string F(float v) => v.ToString("0.######", CultureInfo.InvariantCulture);
+        private static string F(float v) => float.IsNaN(v) || float.IsInfinity(v) ? "0" : v.ToString("0.######", CultureInfo.InvariantCulture);
 
         private static void WriteObj(TextWriter w, List<(MeshData Mesh, Matrix4x4 World, string Name)> items)
         {
@@ -725,6 +896,19 @@ namespace UABEAvalonia
                     lc["m_Center.x"].AsFloat = c.X; lc["m_Center.y"].AsFloat = c.Y; lc["m_Center.z"].AsFloat = c.Z;
                     lc["m_Extent.x"].AsFloat = ex.X; lc["m_Extent.y"].AsFloat = ex.Y; lc["m_Extent.z"].AsFloat = ex.Z;
                 }
+
+                // leftover compressed data must not be read as the mesh
+                var cmesh = bf["m_CompressedMesh"];
+                if (!cmesh.IsDummy)
+                    foreach (var packed in cmesh.Children)
+                    {
+                        if (!packed["m_NumItems"].IsDummy) packed["m_NumItems"].AsUInt = 0;
+                        if (!packed["m_BitSize"].IsDummy) packed["m_BitSize"].AsInt = 0;
+                        if (!packed["m_Range"].IsDummy) packed["m_Range"].AsFloat = 0;
+                        if (!packed["m_Start"].IsDummy) packed["m_Start"].AsFloat = 0;
+                        if (!packed["m_Data"].IsDummy) SetBytes(packed["m_Data"], Array.Empty<byte>());
+                    }
+                if (!cmesh.IsDummy && !cmesh["m_UVInfo"].IsDummy) cmesh["m_UVInfo"].AsUInt = 0;
 
                 // external vertex data no longer used
                 var sd = bf["m_StreamData"];
