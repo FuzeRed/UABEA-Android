@@ -22,7 +22,7 @@ namespace UABEAvalonia
 
     // Managed-only texture support (no PVRTexLib / crunch / ISPC on Android yet).
     //  - decode: everything AssetRipper.TextureDecoder handles (DXT/BC, ETC, ASTC, PVRTC, uncompressed)
-    //  - encode: RGBA32, ARGB32, BGRA32, RGB24, Alpha8, R8, RGB565, DXT1, DXT5
+    //  - encode: RGBA32, ARGB32, BGRA32, RGB24, Alpha8, R8, RGB565, ARGB4444, RGBA4444, DXT1, DXT5
     public static class TextureOps
     {
         public const int Texture2DClassId = 28;
@@ -156,6 +156,7 @@ namespace UABEAvalonia
         {
             TextureFormat.RGBA32 or TextureFormat.ARGB32 or TextureFormat.BGRA32 or TextureFormat.RGB24 or
             TextureFormat.Alpha8 or TextureFormat.R8 or TextureFormat.RGB565 or
+            TextureFormat.ARGB4444 or TextureFormat.RGBA4444 or
             TextureFormat.DXT1 or TextureFormat.DXT5 => true,
             _ => false
         };
@@ -174,7 +175,7 @@ namespace UABEAvalonia
                 if (!IsEncodable(fmt))
                 {
                     error = $"Importing into {fmt} needs a native encoder, not available on Android yet. " +
-                            "Supported: RGBA32, ARGB32, BGRA32, RGB24, Alpha8, R8, RGB565, DXT1, DXT5.";
+                            "Supported: RGBA32, ARGB32, BGRA32, RGB24, Alpha8, R8, RGB565, ARGB4444, RGBA4444, DXT1, DXT5.";
                     return false;
                 }
 
@@ -297,6 +298,10 @@ namespace UABEAvalonia
                     }
                     return o;
                 }
+                case TextureFormat.ARGB4444:
+                    return Encode4444(px, w, h, true);
+                case TextureFormat.RGBA4444:
+                    return Encode4444(px, w, h, false);
                 case TextureFormat.DXT1:
                     return EncodeBlocks(px, w, h, false);
                 case TextureFormat.DXT5:
@@ -304,6 +309,55 @@ namespace UABEAvalonia
                 default:
                     throw new NotSupportedException(fmt + " can't be encoded.");
             }
+        }
+
+        // 16-bit pixels, 4 bits per channel. Little-endian value layouts (same as AssetStudio's decoders):
+        //   ARGB4444: A<<12 | R<<8 | G<<4 | B        RGBA4444: R<<12 | G<<8 | B<<4 | A
+        // Colour channels use Floyd-Steinberg dithering so gradients (glows, shadows) don't band into 16 steps.
+        private static byte[] Encode4444(Rgba32[] px, int w, int h, bool alphaFirst)
+        {
+            var o = new byte[w * h * 2];
+            var err = new float[w * h * 3];
+
+            static int Q(float v)
+            {
+                int q = (int)MathF.Round(v / 17f);
+                return q < 0 ? 0 : q > 15 ? 15 : q;
+            }
+
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int i = y * w + x;
+                    Rgba32 p = px[i];
+                    float r = p.R + err[i * 3], g = p.G + err[i * 3 + 1], b = p.B + err[i * 3 + 2];
+                    int qr = Q(r), qg = Q(g), qb = Q(b);
+                    int qa = (p.A * 15 + 127) / 255;
+
+                    if (p.A > 0) // fully transparent pixels carry no visible colour, so don't spread their error
+                    {
+                        float er = r - qr * 17f, eg = g - qg * 17f, eb = b - qb * 17f;
+                        void Spread(int xx, int yy, float f)
+                        {
+                            if (xx < 0 || xx >= w || yy >= h) return;
+                            int j = (yy * w + xx) * 3;
+                            err[j] += er * f; err[j + 1] += eg * f; err[j + 2] += eb * f;
+                        }
+                        Spread(x + 1, y, 7f / 16f);
+                        Spread(x - 1, y + 1, 3f / 16f);
+                        Spread(x, y + 1, 5f / 16f);
+                        Spread(x + 1, y + 1, 1f / 16f);
+                    }
+
+                    ushort v = alphaFirst
+                        ? (ushort)((qa << 12) | (qr << 8) | (qg << 4) | qb)
+                        : (ushort)((qr << 12) | (qg << 8) | (qb << 4) | qa);
+                    o[i * 2] = (byte)(v & 0xFF);
+                    o[i * 2 + 1] = (byte)(v >> 8);
+                }
+            }
+            return o;
         }
 
         // Simple bounding-box block compressor (fast, decent quality; not a high-end encoder).
