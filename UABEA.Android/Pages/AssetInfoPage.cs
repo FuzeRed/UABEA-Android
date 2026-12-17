@@ -227,30 +227,38 @@ public class AssetInfoPage : UserControl
         pluginPanel.Children.Clear();
         var kind = session.GetPluginKind(row);
         if (kind == PluginKind.None) return;
-        string exportLabel = kind switch
+        bool model = kind is PluginKind.Mesh or PluginKind.GameObject;
+        string ext = session.PluginExtension(row);
+
+        string exportText = kind switch
         {
-            PluginKind.TextAsset => "." + session.PluginExtension(row),
-            PluginKind.Font => ".ttf/.otf",
-            _ => "audio (." + session.PluginExtension(row) + ")"
+            PluginKind.TextAsset => "Export ." + ext,
+            PluginKind.Font => "Export .ttf/.otf",
+            PluginKind.AudioClip => "Export audio (." + ext + ")",
+            _ => "Export model (.obj)"
         };
-        string importLabel = kind switch
+        string importText = kind switch
         {
-            PluginKind.TextAsset => "." + session.PluginExtension(row),
-            PluginKind.Font => ".ttf/.otf",
-            _ => "audio / replace (wav, ogg, mp3)"
+            PluginKind.TextAsset => "Import ." + ext,
+            PluginKind.Font => "Import .ttf/.otf",
+            PluginKind.AudioClip => "Replace audio (WAV / OGG / MP3)",
+            _ => "Replace model (.obj)"
         };
 
-        var exp = new Button { Content = "Export " + exportLabel, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var exp = new Button { Content = exportText, HorizontalAlignment = HorizontalAlignment.Stretch };
         exp.Click += async (_, _) => await PluginExportAsync();
-        var imp = new Button { Content = "Import " + importLabel, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var imp = new Button { Content = importText, HorizontalAlignment = HorizontalAlignment.Stretch };
         imp.Click += async (_, _) => await PluginImportAsync();
-        pluginPanel.Children.Add(exp);
+
         if (model)
         {
             var view3d = new Button { Content = "View in 3D / play animations", HorizontalAlignment = HorizontalAlignment.Stretch };
             view3d.Click += async (_, _) => await ViewModelAsync();
             pluginPanel.Children.Add(view3d);
-
+        }
+        pluginPanel.Children.Add(exp);
+        if (model)
+        {
             var glb = new Button { Content = "Export model with materials (.glb)", HorizontalAlignment = HorizontalAlignment.Stretch };
             glb.Click += async (_, _) => await ExportGlbAsync();
             pluginPanel.Children.Add(glb);
