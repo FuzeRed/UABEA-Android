@@ -50,6 +50,7 @@ public class AssetInfoPage : UserControl
     private bool updatingTypes;
 
     private readonly StackPanel pluginPanel = new() { Spacing = 6 };
+    private readonly Border modelHost = new() { IsVisible = false };
 
     private AssetRow? selected;
 
@@ -116,7 +117,7 @@ public class AssetInfoPage : UserControl
         BuildEditor();
         scrim.PointerPressed += (_, _) => CloseSheet();
 
-        Content = new Grid { Children = { main, scrim, sheet, confirm, viewer, editor } };
+        Content = new Grid { Children = { main, scrim, sheet, confirm, viewer, editor, modelHost } };
 
         session.TabChanged += t => { if (t == TabId.AssetInfo) Avalonia.Threading.Dispatcher.UIThread.Post(Reload); };
         Reload();
@@ -246,11 +247,53 @@ public class AssetInfoPage : UserControl
         pluginPanel.Children.Add(exp);
         if (model)
         {
+            var view3d = new Button { Content = "View in 3D / play animations", HorizontalAlignment = HorizontalAlignment.Stretch };
+            view3d.Click += async (_, _) => await ViewModelAsync();
+            pluginPanel.Children.Add(view3d);
+
             var glb = new Button { Content = "Export model with materials (.glb)", HorizontalAlignment = HorizontalAlignment.Stretch };
             glb.Click += async (_, _) => await ExportGlbAsync();
             pluginPanel.Children.Add(glb);
         }
         pluginPanel.Children.Add(imp);
+    }
+
+    private async Task ViewModelAsync()
+    {
+        if (selected == null) return;
+        var row = selected;
+        CloseSheet();
+        SetBusy(true, "Building 3D view (decoding mesh and textures)...");
+        string? err = null;
+        ViewScene? scene;
+        try
+        {
+            scene = await Task.Run(() =>
+            {
+                var sc = ViewScene.Load(session, row, out string? e);
+                err = e;
+                return sc;
+            });
+        }
+        catch (Exception ex)
+        {
+            scene = null;
+            err = ex.Message;
+        }
+        SetBusy(false);
+        if (scene == null)
+        {
+            sub.Text = "Can't show this model: " + err;
+            return;
+        }
+
+        var clips = session.Rows.Where(r => r.TypeId == AnimClipOps.AnimationClipClassId && !r.Removed).ToList();
+        modelHost.Child = new ModelViewerView(scene, clips, () =>
+        {
+            modelHost.IsVisible = false;
+            modelHost.Child = null;
+        });
+        modelHost.IsVisible = true;
     }
 
     private async Task ExportGlbAsync()
