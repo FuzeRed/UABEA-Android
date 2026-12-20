@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -12,84 +13,141 @@ using UABEAvalonia;
 
 namespace UABEA.Android.Pages;
 
-// Desktop MainWindow equivalent: open a bundle/assets file and see what is inside it.
+// Desktop MainWindow equivalent: open a bundle / assets file and see what is inside it.
 public class InfoPage : UserControl
 {
     private readonly UabeaSession session = UabeaSession.Current;
 
-    private readonly Button openBtn = new() { Content = "Open file" };
-    private readonly Button closeBtn = new() { Content = "Close", IsEnabled = false };
-    private readonly Border statusBox = new() { CornerRadius = new CornerRadius(8), Padding = new Thickness(12) };
-    private readonly TextBlock statusText = new() { TextWrapping = TextWrapping.Wrap };
-    private readonly StackPanel decompressPanel = new() { Spacing = 8, IsVisible = false };
-    private readonly TextBlock decompressText = new() { TextWrapping = TextWrapping.Wrap };
-    private readonly ListBox fileList = new() { MinHeight = 120 };
-    private readonly Button exportBtn = new() { Content = "Export selected", IsEnabled = false };
-    private readonly Button openAssetsBtn = new() { Content = "Open assets of selected file", IsEnabled = false };
-    private readonly Button importBtn = new() { Content = "Import file into bundle" };
-    private readonly Button removeBtn = new() { Content = "Remove selected file", IsEnabled = false };
-    private readonly Button saveBundleBtn = new() { Content = "Save bundle as..." };
-    private readonly Button renameBtn = new() { Content = "Rename selected file", IsEnabled = false };
+    // empty state
+    private readonly Border emptyCard;
+    // loaded state
+    private readonly Border fileCard;
+    private readonly TextBlock fileName = Ui.Text("", "h2");
+    private readonly TextBlock fileKind = Ui.Text("", "caption");
+    private readonly Border banner = Ui.Banner();
+    private readonly Border decompressCard;
+    private readonly TextBlock decompressText = Ui.Text("", "muted");
+    private readonly Border filesCard;
+    private readonly ListBox fileList = new() { MaxHeight = 340 };
+    private readonly Button openAssetsBtn = Ui.Btn("Open assets of selected file", "primary");
+    private readonly Button exportBtn = Ui.Btn("Export", "small");
+    private readonly Button renameBtn = Ui.Btn("Rename", "small");
+    private readonly Button removeBtn = Ui.Btn("Remove", "small", "danger");
+    private readonly Button importBtn = Ui.Btn("Import file", "small");
     private readonly StackPanel renamePanel = new() { Spacing = 8, IsVisible = false };
     private readonly TextBox renameBox = new() { Watermark = "New file name" };
-    private readonly ComboBox compressBox = new() { ItemsSource = new[] { "No compression", "LZ4 (faster, larger)", "LZMA (slower, smaller)" }, SelectedIndex = 1, HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly ProgressBar saveProgress = new() { Minimum = 0, Maximum = 1, IsVisible = false };
-    private readonly StackPanel bundleActions = new() { Spacing = 8, IsVisible = false };
-    private readonly ProgressBar busy = new() { IsIndeterminate = true, IsVisible = false };
+    private readonly Border saveCard;
+    private readonly ComboBox compressBox = new()
+    {
+        ItemsSource = new[] { "No compression", "LZ4 (faster, larger)", "LZMA (slower, smaller)" },
+        SelectedIndex = 1,
+        HorizontalAlignment = HorizontalAlignment.Stretch
+    };
+    private readonly Button saveBundleBtn = Ui.Btn("Save bundle as...", "primary");
+    private readonly ProgressBar busy = new() { IsIndeterminate = true, IsVisible = false, Height = 4 };
+    private readonly ProgressBar saveProgress = new() { Minimum = 0, Maximum = 1, IsVisible = false, Height = 4 };
+    private readonly Button openBtn = Ui.Btn("Open file", "primary");
 
     public InfoPage()
     {
-        var memBtn = new Button { Content = "Decompress to memory" };
-        var fileBtn = new Button { Content = "Decompress to cache file (big bundles)" };
-        var cancelBtn = new Button { Content = "Cancel" };
-        decompressPanel.Children.Add(decompressText);
-        decompressPanel.Children.Add(memBtn);
-        decompressPanel.Children.Add(fileBtn);
-        decompressPanel.Children.Add(cancelBtn);
+        // ----- empty state
+        var emptyStack = new StackPanel { Spacing = 12, HorizontalAlignment = HorizontalAlignment.Center };
+        var big = Ui.Icon(Ui.IconFolder, 44);
+        big.HorizontalAlignment = HorizontalAlignment.Center;
+        emptyStack.Children.Add(big);
+        emptyStack.Children.Add(Ui.Text("Open a Unity file", "h2"));
+        var hint = Ui.Text("Asset bundles (.bundle, .unity3d) and assets files (.assets, level files).", "muted");
+        hint.TextAlignment = TextAlignment.Center;
+        emptyStack.Children.Add(hint);
+        emptyCard = Ui.Card(emptyStack);
 
-        statusBox.Child = statusText;
-
-        Content = new ScrollViewer
+        // ----- file summary
+        var openAnother = Ui.Btn("Open another", "small");
+        var closeBtn = Ui.Btn("Close file", "small", "ghost");
+        openAnother.Click += async (_, _) => await OpenAsync();
+        closeBtn.Click += (_, _) => { session.Close(); decompressCard!.IsVisible = false; Refresh(); };
+        fileCard = Ui.Card(new StackPanel
         {
-            Content = new StackPanel
+            Spacing = 10,
+            Children =
             {
-                Margin = new Thickness(16),
-                Spacing = 12,
-                Children =
-                {
-                    new TextBlock { Text = "Info", FontSize = 24, FontWeight = FontWeight.Bold },
-                    new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { openBtn, closeBtn } },
-                    busy,
-                    statusBox,
-                    decompressPanel,
-                    new TextBlock { Text = "Files inside", FontWeight = FontWeight.SemiBold },
-                    fileList,
-                    openAssetsBtn,
-                    exportBtn,
-                    bundleActions
-                }
+                fileName, fileKind, banner,
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { openAnother, closeBtn } }
             }
-        };
+        });
 
-        openBtn.Click += async (_, _) => await OpenAsync();
-        closeBtn.Click += (_, _) => { session.Close(); fileList.ItemsSource = null; decompressPanel.IsVisible = false; };
+        // ----- decompress prompt
+        var memBtn = Ui.Btn("Decompress to memory", "primary");
+        var fileBtn = Ui.Btn("Decompress to cache file (big bundles)");
+        var cancelBtn = Ui.Btn("Cancel", "ghost");
+        decompressCard = Ui.Card(new StackPanel
+        {
+            Spacing = 8,
+            Children = { Ui.Text("Compressed bundle", "h2"), decompressText, memBtn, fileBtn, cancelBtn }
+        });
+        decompressCard.IsVisible = false;
         memBtn.Click += async (_, _) => await DecompressAsync(false);
         fileBtn.Click += async (_, _) => await DecompressAsync(true);
-        cancelBtn.Click += (_, _) => { session.Close(); decompressPanel.IsVisible = false; };
-        exportBtn.Click += async (_, _) => await ExportSelectedAsync();
-        bundleActions.Children.Add(importBtn);
-        bundleActions.Children.Add(renameBtn);
-        bundleActions.Children.Add(renamePanel);
-        bundleActions.Children.Add(removeBtn);
-        bundleActions.Children.Add(new TextBlock { Text = "Save with", Opacity = 0.7, Margin = new Thickness(0, 8, 0, 0) });
-        bundleActions.Children.Add(compressBox);
-        bundleActions.Children.Add(saveBundleBtn);
-        bundleActions.Children.Add(saveProgress);
+        cancelBtn.Click += (_, _) => { session.Close(); decompressCard.IsVisible = false; Refresh(); };
 
-        var renameOk = new Button { Content = "Rename" };
-        var renameCancel = new Button { Content = "Cancel" };
+        // ----- files inside
+        fileList.ItemTemplate = new FuncDataTemplate<object>((item, _) =>
+        {
+            string name = item is BundleWorkspaceItem bi ? bi.Name : item?.ToString() ?? "";
+            var row = new StackPanel { Spacing = 2 };
+            row.Children.Add(new TextBlock { Text = name, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+            if (item is BundleWorkspaceItem b)
+            {
+                string tag = b.IsNew ? "new" : b.IsModified ? "modified" : b.Name != b.OriginalName ? "renamed" : "";
+                row.Children.Add(Ui.Text((b.IsSerialized ? "assets file" : "data file") + (tag.Length > 0 ? "  \u2022  " + tag : ""), "caption"));
+            }
+            var card = new Border { Child = row };
+            card.Classes.Add("rowcard");
+            return card;
+        });
+
+        var renameOk = Ui.Btn("Rename", "primary", "small");
+        var renameCancel = Ui.Btn("Cancel", "small");
         renamePanel.Children.Add(renameBox);
         renamePanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { renameOk, renameCancel } });
+
+        var actionRow = new WrapPanel { Orientation = Orientation.Horizontal };
+        foreach (var b in new Control[] { exportBtn, renameBtn, removeBtn, importBtn })
+        {
+            b.Margin = new Thickness(0, 0, 8, 8);
+            actionRow.Children.Add(b);
+        }
+
+        filesCard = Ui.Card(new StackPanel
+        {
+            Spacing = 10,
+            Children = { Ui.Text("Files inside", "h2"), fileList, openAssetsBtn, actionRow, renamePanel }
+        });
+
+        // ----- save
+        saveCard = Ui.Card(new StackPanel
+        {
+            Spacing = 10,
+            Children = { Ui.Text("Save bundle", "h2"), Ui.Text("Compression", "caption"), compressBox, saveBundleBtn, saveProgress }
+        });
+
+        // ----- wiring
+        openBtn.Click += async (_, _) => await OpenAsync();
+        emptyStack.Children.Add(openBtn);
+        openBtn.Margin = new Thickness(0, 6, 0, 0);
+
+        exportBtn.Click += async (_, _) => await ExportSelectedAsync();
+        importBtn.Click += async (_, _) => await ImportFileAsync();
+        openAssetsBtn.Click += async (_, _) => await OpenAssetsAsync();
+        saveBundleBtn.Click += async (_, _) => await SaveBundleAsync();
+        removeBtn.Click += (_, _) =>
+        {
+            if (fileList.SelectedItem is BundleWorkspaceItem it)
+            {
+                session.RemoveBundleFile(it);
+                session.SetStatus(TabId.Info, TabStatus.Ready, $"{session.FileName}: removed {it.Name}, not saved yet.");
+            }
+        };
         renameBtn.Click += (_, _) =>
         {
             if (fileList.SelectedItem is BundleWorkspaceItem it)
@@ -112,27 +170,23 @@ public class InfoPage : UserControl
             }
             renamePanel.IsVisible = false;
         };
-        importBtn.Click += async (_, _) => await ImportFileAsync();
-        removeBtn.Click += (_, _) =>
-        {
-            if (fileList.SelectedItem is BundleWorkspaceItem it)
-            {
-                session.RemoveBundleFile(it);
-                session.SetStatus(TabId.Info, TabStatus.Ready, $"{session.FileName}: removed {it.Name}, not saved yet.");
-            }
-        };
-        saveBundleBtn.Click += async (_, _) => await SaveBundleAsync();
-        openAssetsBtn.Click += async (_, _) => await OpenAssetsAsync();
-        fileList.SelectionChanged += (_, _) =>
-        {
-            exportBtn.IsEnabled = fileList.SelectedItem != null;
-            openAssetsBtn.IsEnabled = fileList.SelectedItem is BundleWorkspaceItem;
-            removeBtn.IsEnabled = fileList.SelectedItem is BundleWorkspaceItem;
-            renameBtn.IsEnabled = fileList.SelectedItem is BundleWorkspaceItem;
-        };
+        fileList.SelectionChanged += (_, _) => UpdateButtons();
+
+        var stack = new StackPanel { Spacing = 14, Margin = new Thickness(20, 22, 20, 28) };
+        stack.Children.Add(Ui.Text("Info", "h1"));
+        stack.Children.Add(busy);
+        stack.Children.Add(emptyCard);
+        stack.Children.Add(fileCard);
+        stack.Children.Add(decompressCard);
+        stack.Children.Add(filesCard);
+        stack.Children.Add(saveCard);
+        Content = new ScrollViewer { Content = stack };
+
         session.TabChanged += t => { if (t == TabId.Info) Avalonia.Threading.Dispatcher.UIThread.Post(Refresh); };
         Refresh();
     }
+
+    // ---------- actions ----------
 
     private async Task OpenAsync()
     {
@@ -148,11 +202,11 @@ public class InfoPage : UserControl
         var file = picked.FirstOrDefault();
         if (file == null) return;
 
-        SetBusy(true, "Reading " + file.Name + "...");
+        SetBusy(true);
         LoadOutcome outcome;
         try
         {
-            // SAF gives a stream, not a path: copy to cache so AssetsTools.NET can memory-map it normally.
+            // SAF gives a stream, not a path: copy to cache so AssetsTools.NET can use a normal file.
             string cached = Path.Combine(AppEnvironment.CacheDirectory, "open_" + Guid.NewGuid().ToString("N") + "_" + file.Name);
             await using (var src = await file.OpenReadAsync())
             await using (var dst = File.Create(cached))
@@ -171,9 +225,9 @@ public class InfoPage : UserControl
         switch (outcome)
         {
             case LoadOutcome.NeedsDecompress:
-                decompressText.Text = "This bundle is compressed. Decompress to memory or to a cache file?\nSize: " +
+                decompressText.Text = "This bundle is compressed. Decompress it to memory, or to a cache file if it is large.\nDecompressed size: " +
                                       FileUtils.GetFormattedByteSize(session.GetBundleDecompressedSize());
-                decompressPanel.IsVisible = true;
+                decompressCard.IsVisible = true;
                 break;
             case LoadOutcome.Unsupported:
                 session.SetStatus(TabId.Info, TabStatus.Error, "This doesn't seem to be an assets file or bundle.");
@@ -187,8 +241,8 @@ public class InfoPage : UserControl
 
     private async Task DecompressAsync(bool toFile)
     {
-        decompressPanel.IsVisible = false;
-        SetBusy(true, "Decompressing...");
+        decompressCard.IsVisible = false;
+        SetBusy(true);
         bool ok = await Task.Run(() => session.DecompressBundle(toFile));
         SetBusy(false);
         if (!ok)
@@ -199,7 +253,7 @@ public class InfoPage : UserControl
     private async Task OpenAssetsAsync()
     {
         if (fileList.SelectedItem is not BundleWorkspaceItem item) return;
-        SetBusy(true, "Loading assets of " + item.Name + "...");
+        SetBusy(true);
         bool ok = await Task.Run(() => session.OpenBundleItem(item));
         SetBusy(false);
         if (!ok)
@@ -220,7 +274,7 @@ public class InfoPage : UserControl
         var file = picked.FirstOrDefault();
         if (file == null) return;
 
-        SetBusy(true, "Reading " + file.Name + "...");
+        SetBusy(true);
         try
         {
             await using var src = await file.OpenReadAsync();
@@ -255,7 +309,7 @@ public class InfoPage : UserControl
             _ => AssetBundleCompressionType.None
         };
 
-        SetBusy(true, comp == AssetBundleCompressionType.None ? "Saving bundle..." : "Compressing and saving bundle...");
+        SetBusy(true);
         saveProgress.Value = 0;
         saveProgress.IsVisible = comp != AssetBundleCompressionType.None;
         bool ok;
@@ -298,9 +352,10 @@ public class InfoPage : UserControl
         });
         if (dest == null) return;
 
-        SetBusy(true, "Exporting " + item.Name + "...");
+        SetBusy(true);
         await using (var outStream = await dest.OpenWriteAsync())
         {
+            try { outStream.SetLength(0); } catch { }
             Stream s = item.Stream;
             s.Position = 0;
             await Task.Run(() => s.CopyTo(outStream));
@@ -308,35 +363,57 @@ public class InfoPage : UserControl
         SetBusy(false);
     }
 
-    private void SetBusy(bool on, string text = "")
+    // ---------- state ----------
+
+    private void SetBusy(bool on)
     {
         busy.IsVisible = on;
         openBtn.IsEnabled = !on;
-        if (on) statusText.Text = text;
+    }
+
+    private void UpdateButtons()
+    {
+        bool sel = fileList.SelectedItem is BundleWorkspaceItem;
+        bool isBundle = session.FileType == DetectedFileType.BundleFile;
+        openAssetsBtn.IsEnabled = sel;
+        exportBtn.IsEnabled = sel;
+        renameBtn.IsEnabled = sel;
+        removeBtn.IsEnabled = sel;
+        importBtn.IsEnabled = isBundle;
     }
 
     private void Refresh()
     {
         var st = session.GetStatus(TabId.Info);
-        statusText.Text = st == TabStatus.Idle && session.FileName == null
-            ? "No file open. Tap \"Open file\" and pick an assets file or Unity bundle."
-            : session.GetMessage(TabId.Info);
-        statusBox.Background = st switch
-        {
-            TabStatus.Ready => new SolidColorBrush(Color.Parse("#4400C853")),
-            TabStatus.Error => new SolidColorBrush(Color.Parse("#44D50000")),
-            _ => new SolidColorBrush(Color.Parse("#22808080"))
-        };
-        closeBtn.IsEnabled = session.FileName != null;
-        bundleActions.IsVisible = session.Bundle != null && st != TabStatus.Disabled && session.BundleWorkspace.Files.Count >= 0
-                                  && session.FileType == DetectedFileType.BundleFile && session.FileName != null
-                                  && !decompressPanel.IsVisible;
+        bool hasFile = session.FileName != null;
+        bool needsDecompress = decompressCard.IsVisible;
+        bool loaded = hasFile && st != TabStatus.Disabled && !needsDecompress;
+        bool bundle = session.FileType == DetectedFileType.BundleFile;
 
-        if (st == TabStatus.Ready && session.FileType == DetectedFileType.BundleFile)
+        emptyCard.IsVisible = !hasFile && st != TabStatus.Error;
+        fileCard.IsVisible = hasFile || st == TabStatus.Error;
+        fileName.Text = session.FileName ?? "No file";
+        fileKind.Text = !hasFile ? "" : bundle ? "Unity asset bundle" : "Unity assets file";
+        fileKind.IsVisible = hasFile;
+        string msg = hasFile || st == TabStatus.Error ? session.GetMessage(TabId.Info) : "";
+        Ui.SetBanner(banner, msg, st);
+        banner.IsVisible = msg.Length > 0;
+
+        filesCard.IsVisible = loaded && st == TabStatus.Ready;
+        saveCard.IsVisible = loaded && bundle && st == TabStatus.Ready;
+
+        if (st == TabStatus.Ready && bundle)
             fileList.ItemsSource = session.BundleWorkspace.Files;
-        else if (st == TabStatus.Ready && session.FileType == DetectedFileType.AssetsFile)
+        else if (st == TabStatus.Ready)
             fileList.ItemsSource = session.AssetsFiles.Select(a => a.name).ToList();
         else
             fileList.ItemsSource = null;
+
+        openAssetsBtn.IsVisible = bundle;
+        exportBtn.IsVisible = bundle;
+        renameBtn.IsVisible = bundle;
+        removeBtn.IsVisible = bundle;
+        importBtn.IsVisible = bundle;
+        UpdateButtons();
     }
 }

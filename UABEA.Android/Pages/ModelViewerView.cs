@@ -12,6 +12,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using UABEAvalonia;
 
@@ -73,9 +74,9 @@ public class ModelViewerView : UserControl
                     (scene.Notes.Count > 0 ? "\n" + scene.Notes[0] : "") +
                     (clipRows.Count == 0 ? "\nNo AnimationClip assets in this file." : "");
 
-        var close = new Button { Content = "Close" };
+        var close = Ui.Btn("Close", "small", "primary");
         close.Click += (_, _) => Close();
-        var reset = new Button { Content = "Reset view" };
+        var reset = Ui.Btn("Reset view", "small");
         reset.Click += (_, _) =>
         {
             cam.Yaw = 2.6f; cam.Pitch = 0.25f; cam.Distance = scene.Radius * 3f;
@@ -118,7 +119,11 @@ public class ModelViewerView : UserControl
         grid.Children.Add(top);
         grid.Children.Add(viewHost);
         grid.Children.Add(controls);
-        Content = new Border { Background = new SolidColorBrush(Color.Parse("#FF0E1013")), Child = grid };
+        Content = new ThemeVariantScope
+        {
+            RequestedThemeVariant = ThemeVariant.Dark,
+            Child = new Border { Background = new SolidColorBrush(Color.Parse("#FF0E1013")), Child = grid }
+        };
         info.Foreground = Brushes.White;
 
         WireTouch();

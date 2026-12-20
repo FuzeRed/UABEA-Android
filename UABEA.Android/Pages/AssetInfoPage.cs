@@ -18,35 +18,35 @@ public class AssetInfoPage : UserControl
 {
     private readonly UabeaSession session = UabeaSession.Current;
 
-    private readonly TextBlock header = new() { FontSize = 24, FontWeight = FontWeight.Bold, Text = "Asset Info" };
-    private readonly TextBlock sub = new() { Opacity = 0.7, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock header = Ui.Text("Assets", "h1");
+    private readonly TextBlock sub = Ui.Text("", "muted");
     private readonly TextBox search = new() { Watermark = "Search name, type or path ID" };
     private readonly ListBox list = new();
-    private readonly Border busyBar = new() { IsVisible = false, Padding = new Thickness(8), Background = new SolidColorBrush(Color.Parse("#44808080")) };
+    private readonly Border busyBar = new() { IsVisible = false };
     private readonly TextBlock busyText = new();
 
     // overlays
-    private readonly Border scrim = new() { IsVisible = false, Background = new SolidColorBrush(Color.Parse("#88000000")) };
-    private readonly Border sheet = new() { IsVisible = false, VerticalAlignment = VerticalAlignment.Bottom, CornerRadius = new CornerRadius(16, 16, 0, 0), Padding = new Thickness(16), MaxHeight = 560 };
-    private readonly TextBlock sheetTitle = new() { FontSize = 18, FontWeight = FontWeight.Bold, TextWrapping = TextWrapping.Wrap };
-    private readonly TextBlock sheetInfo = new() { TextWrapping = TextWrapping.Wrap, Opacity = 0.8 };
+    private readonly Border scrim = new() { IsVisible = false };
+    private readonly Border sheet = new() { IsVisible = false, VerticalAlignment = VerticalAlignment.Bottom, MaxHeight = 620 };
+    private readonly TextBlock sheetTitle = Ui.Text("", "h2");
+    private readonly TextBlock sheetInfo = Ui.Text("", "caption");
     private readonly Border viewer = new() { IsVisible = false };
     private readonly TextBox viewerText = new() { IsReadOnly = true, AcceptsReturn = true, FontFamily = new FontFamily("monospace"), FontSize = 12 };
     private readonly TextBlock viewerTitle = new() { FontWeight = FontWeight.Bold };
-    private readonly Border confirm = new() { IsVisible = false, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(24), Padding = new Thickness(20), CornerRadius = new CornerRadius(12) };
+    private readonly Border confirm = new() { IsVisible = false, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(24) };
 
     private readonly Border editor = new() { IsVisible = false };
     private readonly TextBox editorText = new() { AcceptsReturn = true, FontFamily = new FontFamily("monospace"), FontSize = 12 };
     private readonly TextBlock editorTitle = new() { FontWeight = FontWeight.Bold, Foreground = Brushes.White };
     private readonly TextBlock editorError = new() { Foreground = Brushes.OrangeRed, TextWrapping = TextWrapping.Wrap, IsVisible = false };
-    private readonly Button commitBtn = new() { Content = "Apply", IsEnabled = false };
-    private readonly TextBlock changeCount = new() { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.8 };
-    private readonly StackPanel toolbar = new() { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 4), IsVisible = false };
+    private readonly Button commitBtn = Ui.Btn("Apply", "primary", "small");
+    private readonly TextBlock changeCount = Ui.Text("", "caption");
+    private readonly StackPanel toolbar = new() { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 0, 0, 6), IsVisible = false };
 
     private readonly ComboBox typeFilter = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly Button batchRawBtn = new() { Content = "Export shown (raw)" };
-    private readonly Button batchDumpBtn = new() { Content = "Export shown (dump)" };
-    private readonly StackPanel filters = new() { Spacing = 6 };
+    private readonly Button batchRawBtn = Ui.Btn("Export shown (raw)", "small");
+    private readonly Button batchDumpBtn = Ui.Btn("Export shown (dump)", "small");
+    private readonly StackPanel filters = new() { Spacing = 8, Margin = new Thickness(0, 0, 0, 8) };
     private bool updatingTypes;
 
     private readonly StackPanel pluginPanel = new() { Spacing = 6 };
@@ -56,27 +56,34 @@ public class AssetInfoPage : UserControl
 
     public AssetInfoPage()
     {
+        busyBar.Classes.Add("banner");
+        scrim.Classes.Add("scrim");
+        sheet.Classes.Add("sheet");
+        confirm.Classes.Add("dialog");
+        commitBtn.IsEnabled = false;
+        changeCount.VerticalAlignment = VerticalAlignment.Center;
         list.ItemTemplate = new FuncDataTemplate<AssetRow>((row, _) =>
         {
             if (row == null) return new TextBlock();
-            return new StackPanel
+            var texts = new StackPanel { Spacing = 2 };
+            texts.Children.Add(new TextBlock
             {
-                Margin = new Thickness(0, 4),
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = row.Name, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis,
-                        TextDecorations = row.Removed ? TextDecorations.Strikethrough : null,
-                        Opacity = row.Removed ? 0.5 : 1
-                    },
-                    new TextBlock
-                    {
-                        Text = $"{row.Type}  \u2022  ID {row.PathId}  \u2022  {FileUtils.GetFormattedByteSize(Math.Max(row.Size, 1))}" + (row.Modified ? "  \u2022  modified" : ""),
-                        FontSize = 12, Opacity = 0.7
-                    }
-                }
-            };
+                Text = row.Name, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis,
+                TextDecorations = row.Removed ? TextDecorations.Strikethrough : null,
+                Opacity = row.Removed ? 0.5 : 1
+            });
+            texts.Children.Add(Ui.Text($"ID {row.PathId}  \u2022  {FileUtils.GetFormattedByteSize(Math.Max(row.Size, 1))}", "caption"));
+
+            var chip = new Border { Child = new TextBlock { Text = row.Removed ? "removed" : row.Modified ? "modified" : row.Type }, VerticalAlignment = VerticalAlignment.Center };
+            chip.Classes.Add("chip");
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            grid.Children.Add(texts);
+            Grid.SetColumn(chip, 1);
+            grid.Children.Add(chip);
+
+            var card = new Border { Child = grid };
+            card.Classes.Add("rowcard");
+            return card;
         });
         list.SelectionChanged += (_, _) =>
         {
@@ -90,7 +97,7 @@ public class AssetInfoPage : UserControl
 
         var main = new Grid
         {
-            Margin = new Thickness(16, 16, 16, 0),
+            Margin = new Thickness(20, 22, 20, 0),
             RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto,*"),
             Children = { header, sub, toolbar, filters, busyBar, list }
         };
@@ -176,38 +183,43 @@ public class AssetInfoPage : UserControl
 
     private void BuildSheet()
     {
-        Button Act(string text, Func<Task> run, bool enabled = true)
+        Button Act(string text, Func<Task> run, params string[] extra)
         {
-            var b = new Button { Content = text, HorizontalAlignment = HorizontalAlignment.Stretch, IsEnabled = enabled };
+            var b = new Button { Content = text };
+            b.Classes.Add("action");
+            foreach (var c in extra) b.Classes.Add(c);
             b.Click += async (_, _) => await run();
             return b;
         }
+
+        var handle = new Border { Width = 40, Height = 4, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 6) };
+        handle.Classes.Add("handle");
 
         var buttons = new StackPanel
         {
             Spacing = 6,
             Children =
             {
-                Act("View Data", ViewDataAsync),
-                Act("Export Raw", () => ExportAsync(false, false)),
-                Act("Export Dump (.txt)", () => ExportAsync(true, false)),
-                Act("Export Dump (.json)", () => ExportAsync(true, true)),
-                Act("Import Raw (.dat)", () => ImportAsync(false)),
-                Act("Import Dump (.txt / .json)", () => ImportAsync(true)),
-                Act("Edit Data", EditDataAsync),
-                Act("Remove", () => { ShowConfirm(); return Task.CompletedTask; }),
+                Ui.Text("VIEW AND EDIT", "section"),
+                Act("View data", ViewDataAsync),
+                Act("Edit data", EditDataAsync),
+                Ui.Text("EXPORT", "section"),
+                Act("Export raw", () => ExportAsync(false, false)),
+                Act("Export dump (.txt)", () => ExportAsync(true, false)),
+                Act("Export dump (.json)", () => ExportAsync(true, true)),
+                Ui.Text("IMPORT", "section"),
+                Act("Import raw (.dat)", () => ImportAsync(false)),
+                Act("Import dump (.txt / .json)", () => ImportAsync(true)),
                 pluginPanel,
-                Act("View Scene \u2014 later part", () => Task.CompletedTask, false),
-                Act("Close", () => { CloseSheet(); return Task.CompletedTask; })
+                Ui.Text("DANGER", "section"),
+                Act("Remove asset", () => { ShowConfirm(); return Task.CompletedTask; }, "danger"),
+                Act("Close", () => { CloseSheet(); return Task.CompletedTask; }, "ghost")
             }
         };
         sheet.Child = new ScrollViewer
         {
-            Content = new StackPanel { Spacing = 8, Children = { sheetTitle, sheetInfo, buttons } }
+            Content = new StackPanel { Spacing = 6, Children = { handle, sheetTitle, sheetInfo, buttons } }
         };
-        sheet.Background = new SolidColorBrush(Color.Parse("#F2FFFFFF"));
-        sheetTitle.Foreground = Brushes.Black;
-        sheetInfo.Foreground = Brushes.Black;
     }
 
     private void OpenSheet(AssetRow row)
@@ -227,6 +239,7 @@ public class AssetInfoPage : UserControl
         pluginPanel.Children.Clear();
         var kind = session.GetPluginKind(row);
         if (kind == PluginKind.None) return;
+        pluginPanel.Children.Add(Ui.Text("THIS ASSET TYPE", "section"));
         bool model = kind is PluginKind.Mesh or PluginKind.GameObject;
         string ext = session.PluginExtension(row);
 
@@ -245,21 +258,26 @@ public class AssetInfoPage : UserControl
             _ => "Replace model (.obj)"
         };
 
-        var exp = new Button { Content = exportText, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var exp = new Button { Content = exportText };
+        exp.Classes.Add("action");
         exp.Click += async (_, _) => await PluginExportAsync();
-        var imp = new Button { Content = importText, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var imp = new Button { Content = importText };
+        imp.Classes.Add("action");
         imp.Click += async (_, _) => await PluginImportAsync();
 
         if (model)
         {
-            var view3d = new Button { Content = "View in 3D / play animations", HorizontalAlignment = HorizontalAlignment.Stretch };
+            var view3d = new Button { Content = "View in 3D / play animations" };
+            view3d.Classes.Add("action");
+            view3d.Classes.Add("primary");
             view3d.Click += async (_, _) => await ViewModelAsync();
             pluginPanel.Children.Add(view3d);
         }
         pluginPanel.Children.Add(exp);
         if (model)
         {
-            var glb = new Button { Content = "Export model with materials (.glb)", HorizontalAlignment = HorizontalAlignment.Stretch };
+            var glb = new Button { Content = "Export model with materials (.glb)" };
+            glb.Classes.Add("action");
             glb.Click += async (_, _) => await ExportGlbAsync();
             pluginPanel.Children.Add(glb);
         }
@@ -507,8 +525,8 @@ public class AssetInfoPage : UserControl
     private void ShowConfirm()
     {
         if (selected == null) return;
-        var yes = new Button { Content = "Remove" };
-        var no = new Button { Content = "Cancel" };
+        var yes = Ui.Btn("Remove", "danger");
+        var no = Ui.Btn("Cancel");
         yes.Click += (_, _) =>
         {
             if (selected != null)
@@ -521,15 +539,24 @@ public class AssetInfoPage : UserControl
             ApplyFilter();
         };
         no.Click += (_, _) => confirm.IsVisible = false;
-        confirm.Background = new SolidColorBrush(Color.Parse("#FFF5F5F5"));
+
+        var buttons = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
+        no.Margin = new Thickness(0, 0, 5, 0);
+        yes.Margin = new Thickness(5, 0, 0, 0);
+        Grid.SetColumn(no, 0);
+        Grid.SetColumn(yes, 1);
+        buttons.Children.Add(no);
+        buttons.Children.Add(yes);
+
         confirm.Child = new StackPanel
         {
             Spacing = 12,
+            Width = 300,
             Children =
             {
-                new TextBlock { Text = "Removing assets", FontWeight = FontWeight.Bold, FontSize = 18 },
-                new TextBlock { Text = "Removing an asset referenced by other assets can cause crashes! Are you sure?", TextWrapping = TextWrapping.Wrap, Foreground = Brushes.Black },
-                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { yes, no } }
+                Ui.Text("Remove this asset?", "h2"),
+                Ui.Text("Removing an asset that other assets reference can cause crashes. Are you sure?", "muted"),
+                buttons
             }
         };
         confirm.IsVisible = true;

@@ -14,24 +14,24 @@ using UABEAvalonia;
 
 namespace UABEA.Android.Pages;
 
-// Texture plugin equivalent: browse Texture2D assets, preview, export/import PNG.
+// Texture plugin equivalent: browse Texture2D assets, preview, export / replace as images.
 public class TexturesPage : UserControl
 {
     private readonly UabeaSession session = UabeaSession.Current;
 
-    private readonly TextBlock sub = new() { Opacity = 0.7, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock sub = Ui.Text("", "muted");
     private readonly TextBox search = new() { Watermark = "Search textures" };
     private readonly ListBox list = new();
-    private readonly Button exportAllBtn = new() { Content = "Export all as PNG" };
-    private readonly Border busyBar = new() { IsVisible = false, Padding = new Thickness(8), Background = new SolidColorBrush(Color.Parse("#44808080")) };
-    private readonly TextBlock busyText = new();
+    private readonly Button exportAllBtn = Ui.Btn("Export all as PNG", "small");
+    private readonly Border banner = Ui.Banner();
+    private readonly Border emptyCard;
 
     private readonly Border detail = new() { IsVisible = false };
-    private readonly TextBlock detailTitle = new() { FontSize = 18, FontWeight = FontWeight.Bold, TextWrapping = TextWrapping.Wrap };
-    private readonly TextBlock detailInfo = new() { TextWrapping = TextWrapping.Wrap, Opacity = 0.8 };
-    private readonly Image preview = new() { MaxHeight = 360, Stretch = Stretch.Uniform };
-    private readonly Button exportBtn = new() { Content = "Export PNG" };
-    private readonly Button importBtn = new() { Content = "Import image (PNG/JPG/...)" };
+    private readonly TextBlock detailTitle = Ui.Text("", "h2");
+    private readonly TextBlock detailInfo = Ui.Text("", "muted");
+    private readonly Image preview = new() { MaxHeight = 380, Stretch = Stretch.Uniform };
+    private readonly Button exportBtn = Ui.Btn("Export PNG", "primary");
+    private readonly Button importBtn = Ui.Btn("Replace with image...");
 
     private AssetRow? current;
 
@@ -40,19 +40,21 @@ public class TexturesPage : UserControl
         list.ItemTemplate = new FuncDataTemplate<AssetRow>((row, _) =>
         {
             if (row == null) return new TextBlock();
-            return new StackPanel
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            var texts = new StackPanel { Spacing = 2 };
+            texts.Children.Add(new TextBlock { Text = row.Name, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+            texts.Children.Add(Ui.Text($"ID {row.PathId}  \u2022  {FileUtils.GetFormattedByteSize(Math.Max(row.Size, 1))}", "caption"));
+            grid.Children.Add(texts);
+            if (row.Modified)
             {
-                Margin = new Thickness(0, 4),
-                Children =
-                {
-                    new TextBlock { Text = row.Name, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis },
-                    new TextBlock
-                    {
-                        Text = $"ID {row.PathId}  \u2022  {FileUtils.GetFormattedByteSize(Math.Max(row.Size, 1))}" + (row.Modified ? "  \u2022  modified" : ""),
-                        FontSize = 12, Opacity = 0.7
-                    }
-                }
-            };
+                var chip = new Border { Child = new TextBlock { Text = "modified" }, VerticalAlignment = VerticalAlignment.Center };
+                chip.Classes.Add("chip");
+                Grid.SetColumn(chip, 1);
+                grid.Children.Add(chip);
+            }
+            var card = new Border { Child = grid };
+            card.Classes.Add("rowcard");
+            return card;
         });
         list.SelectionChanged += async (_, _) =>
         {
@@ -64,20 +66,21 @@ public class TexturesPage : UserControl
         };
         search.TextChanged += (_, _) => ApplyFilter();
         exportAllBtn.Click += async (_, _) => await ExportAllAsync();
-        busyBar.Child = busyText;
 
-        var main = new Grid
-        {
-            Margin = new Thickness(16, 16, 16, 0),
-            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto,*"),
-        };
-        var header = new TextBlock { Text = "Textures", FontSize = 24, FontWeight = FontWeight.Bold };
+        emptyCard = Ui.Card(Ui.Text("Open a file's assets first (Info tab, then \"Open assets\"). Texture2D assets show up here.", "muted"));
+
+        var main = new Grid { Margin = new Thickness(20, 22, 20, 0), RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto,*") };
+        var header = Ui.Text("Textures", "h1");
         main.Children.Add(header);
-        Grid.SetRow(sub, 1); main.Children.Add(sub);
-        Grid.SetRow(exportAllBtn, 2); main.Children.Add(exportAllBtn);
-        Grid.SetRow(search, 3); main.Children.Add(search);
-        Grid.SetRow(busyBar, 4); main.Children.Add(busyBar);
+        Grid.SetRow(sub, 1); sub.Margin = new Thickness(0, 4, 0, 10); main.Children.Add(sub);
+        Grid.SetRow(emptyCard, 2); main.Children.Add(emptyCard);
+        var tools = new StackPanel { Spacing = 8, Margin = new Thickness(0, 0, 0, 10) };
+        tools.Children.Add(search);
+        tools.Children.Add(exportAllBtn);
+        Grid.SetRow(tools, 3); main.Children.Add(tools);
+        Grid.SetRow(banner, 4); banner.IsVisible = false; banner.Margin = new Thickness(0, 0, 0, 10); main.Children.Add(banner);
         Grid.SetRow(list, 5); main.Children.Add(list);
+        exportAllBtn.HorizontalAlignment = HorizontalAlignment.Left;
 
         BuildDetail();
         Content = new Grid { Children = { main, detail } };
@@ -96,10 +99,12 @@ public class TexturesPage : UserControl
     private void Reload()
     {
         int n = TextureRows().Count();
-        sub.Text = session.Workspace == null
-            ? session.GetMessage(TabId.Textures)
-            : $"{n} texture(s). Tap one to preview, export or replace it.";
+        bool has = session.Workspace != null;
+        emptyCard.IsVisible = !has || n == 0;
+        sub.Text = has ? $"{n} texture(s). Tap one to preview, export or replace it." : "";
         exportAllBtn.IsEnabled = n > 0;
+        exportAllBtn.IsVisible = n > 0;
+        search.IsVisible = n > 0;
         ApplyFilter();
     }
 
@@ -112,27 +117,35 @@ public class TexturesPage : UserControl
         list.ItemsSource = rows.ToList();
     }
 
+    private void ShowBanner(string text, bool error)
+    {
+        Ui.SetBanner(banner, text, error ? TabStatus.Error : TabStatus.Ready);
+        banner.IsVisible = text.Length > 0;
+    }
+
     // ---------- detail / preview ----------
 
     private void BuildDetail()
     {
-        var close = new Button { Content = "Close" };
-        close.Click += (_, _) => detail.IsVisible = false;
+        var back = Ui.Btn("Back", "small", "ghost");
+        back.HorizontalAlignment = HorizontalAlignment.Left;
+        back.Click += (_, _) => detail.IsVisible = false;
         exportBtn.Click += async (_, _) => await ExportOneAsync();
         importBtn.Click += async (_, _) => await ImportOneAsync();
+
+        var previewCard = Ui.Card(preview);
+        previewCard.Padding = new Thickness(10);
 
         detail.Child = new ScrollViewer
         {
             Content = new StackPanel
             {
-                Margin = new Thickness(16),
-                Spacing = 8,
-                Children = { detailTitle, preview, detailInfo, exportBtn, importBtn, close }
+                Margin = new Thickness(20, 18, 20, 28),
+                Spacing = 12,
+                Children = { back, detailTitle, previewCard, detailInfo, exportBtn, importBtn }
             }
         };
-        detail.Background = new SolidColorBrush(Color.Parse("#F0202020"));
-        detailTitle.Foreground = Brushes.White;
-        detailInfo.Foreground = Brushes.White;
+        detail.Classes.Add("overlay");
     }
 
     private async Task OpenDetailAsync(AssetRow row)
@@ -238,11 +251,10 @@ public class TexturesPage : UserControl
             detailInfo.Text = "Import failed: " + error;
             return;
         }
-        detailInfo.Text = "Imported. Re-decoding preview...";
         // AssetInfo reloads on this and shows the pending change count
         session.SetStatus(TabId.AssetInfo, TabStatus.Ready, session.GetMessage(TabId.AssetInfo));
         await OpenDetailAsync(row);
-        detailInfo.Text += "\nChange pending: go to Asset Info and tap Apply / Save as.";
+        detailInfo.Text += "\nChange pending: go to the Assets tab and tap Apply / Save as.";
     }
 
     private async Task ExportAllAsync()
@@ -264,8 +276,7 @@ public class TexturesPage : UserControl
         string? firstError = null;
         foreach (var row in rows)
         {
-            busyBar.IsVisible = true;
-            busyText.Text = $"Exporting {done + failed + 1}/{rows.Count}...";
+            ShowBanner($"Exporting {done + failed + 1}/{rows.Count}...", false);
             try
             {
                 var file = await folder.CreateFileAsync(session.SuggestedFileName(row, "png"));
@@ -283,7 +294,6 @@ public class TexturesPage : UserControl
                 firstError ??= $"{row.Name}: {ex.Message}";
             }
         }
-        busyBar.IsVisible = false;
-        sub.Text = $"Exported {done} texture(s)" + (failed > 0 ? $", {failed} failed. First error: {firstError}" : ".");
+        ShowBanner($"Exported {done} texture(s)" + (failed > 0 ? $", {failed} failed. First error: {firstError}" : "."), failed > 0);
     }
 }

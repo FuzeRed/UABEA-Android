@@ -17,7 +17,7 @@ public class ImportPage : UserControl
 {
     private readonly UabeaSession session = UabeaSession.Current;
 
-    private readonly TextBlock sub = new() { Opacity = 0.7, TextWrapping = TextWrapping.Wrap };
+    private readonly Border infoCard;
     private readonly ComboBox modeBox = new()
     {
         ItemsSource = new[]
@@ -30,41 +30,55 @@ public class ImportPage : UserControl
         SelectedIndex = 0,
         HorizontalAlignment = HorizontalAlignment.Stretch
     };
-    private readonly Button pickBtn = new() { Content = "Choose folder" };
-    private readonly Button importBtn = new() { Content = "Import matched files", IsEnabled = false };
-    private readonly TextBlock summary = new() { TextWrapping = TextWrapping.Wrap };
-    private readonly ListBox matchList = new() { MinHeight = 120 };
-    private readonly ProgressBar progress = new() { Minimum = 0, Maximum = 1, IsVisible = false };
+    private readonly Button pickBtn = Ui.Btn("Choose folder", "primary");
+    private readonly Button importBtn = Ui.Btn("Import matched files", "primary") ;
+    private readonly Border resultBanner = Ui.Banner();
+    private readonly Border matchCard;
+    private readonly TextBlock matchHeader = Ui.Text("", "h2");
+    private readonly ListBox matchList = new() { MaxHeight = 320 };
+    private readonly ProgressBar progress = new() { Minimum = 0, Maximum = 1, IsVisible = false, Height = 4 };
 
     private readonly List<(IStorageFile File, AssetRow Row)> matches = new();
 
     public ImportPage()
     {
+        infoCard = Ui.Card(Ui.Text("", "muted"));
+
+        matchList.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<string>((text, _) =>
+        {
+            var row = new Border { Child = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 13 } };
+            row.Classes.Add("rowcard");
+            return row;
+        });
+        matchCard = Ui.Card(new StackPanel { Spacing = 10, Children = { matchHeader, matchList, importBtn, progress } });
+        matchCard.IsVisible = false;
+        resultBanner.IsVisible = false;
+
         pickBtn.Click += async (_, _) => await PickFolderAsync();
         importBtn.Click += async (_, _) => await ImportAllAsync();
-        session.TabChanged += t => { if (t == TabId.Import || t == TabId.AssetInfo) Avalonia.Threading.Dispatcher.UIThread.Post(Reload); };
-
-        Content = new ScrollViewer
+        modeBox.SelectionChanged += (_, _) =>
         {
-            Content = new StackPanel
-            {
-                Margin = new Thickness(16),
-                Spacing = 10,
-                Children =
-                {
-                    new TextBlock { Text = "Import", FontSize = 24, FontWeight = FontWeight.Bold },
-                    sub,
-                    new TextBlock { Text = "Import type", FontWeight = FontWeight.SemiBold },
-                    modeBox,
-                    pickBtn,
-                    summary,
-                    matchList,
-                    progress,
-                    importBtn
-                }
-            }
+            matches.Clear();
+            matchList.ItemsSource = null;
+            matchCard.IsVisible = false;
+            resultBanner.IsVisible = false;
         };
-        modeBox.SelectionChanged += (_, _) => { matches.Clear(); matchList.ItemsSource = null; importBtn.IsEnabled = false; summary.Text = ""; };
+
+        var settings = Ui.Card(new StackPanel
+        {
+            Spacing = 10,
+            Children = { Ui.Text("What to import", "h2"), modeBox, pickBtn }
+        });
+
+        var stack = new StackPanel { Spacing = 14, Margin = new Thickness(20, 22, 20, 28) };
+        stack.Children.Add(Ui.Text("Import", "h1"));
+        stack.Children.Add(infoCard);
+        stack.Children.Add(settings);
+        stack.Children.Add(resultBanner);
+        stack.Children.Add(matchCard);
+        Content = new ScrollViewer { Content = stack };
+
+        session.TabChanged += t => { if (t == TabId.Import || t == TabId.AssetInfo) Avalonia.Threading.Dispatcher.UIThread.Post(Reload); };
         Reload();
     }
 
@@ -80,9 +94,10 @@ public class ImportPage : UserControl
     {
         bool has = session.Workspace != null;
         pickBtn.IsEnabled = has;
-        sub.Text = has
-            ? "Pick a folder of files exported from this app. Files are matched to assets by the path ID at the end of the file name (name-file-pathID.ext)."
-            : "Open a file's assets first (Info tab, then Open assets).";
+        if (infoCard.Child is TextBlock t)
+            t.Text = has
+                ? "Pick a folder of files exported from this app. Each file is matched to an asset by the path ID at the end of its name (name-file-pathID.ext)."
+                : "Open a file's assets first (Info tab, then \"Open assets\").";
     }
 
     private async Task PickFolderAsync()
@@ -99,6 +114,7 @@ public class ImportPage : UserControl
         if (folder == null) return;
 
         matches.Clear();
+        resultBanner.IsVisible = false;
         int total = 0;
         var mode = Mode;
         await foreach (IStorageItem item in folder.GetItemsAsync())
@@ -111,7 +127,8 @@ public class ImportPage : UserControl
         }
 
         matchList.ItemsSource = matches.Select(m => $"{m.File.Name}  \u2192  {m.Row.Name}").ToList();
-        summary.Text = $"{matches.Count} of {total} file(s) matched an asset.";
+        matchHeader.Text = $"{matches.Count} of {total} file(s) matched";
+        matchCard.IsVisible = true;
         importBtn.IsEnabled = matches.Count > 0;
     }
 
@@ -128,7 +145,7 @@ public class ImportPage : UserControl
         for (int i = 0; i < matches.Count; i++)
         {
             var (file, row) = matches[i];
-            summary.Text = $"Importing {i + 1}/{matches.Count}: {file.Name}";
+            matchHeader.Text = $"Importing {i + 1}/{matches.Count}: {file.Name}";
             try
             {
                 await using var src = await file.OpenReadAsync();
@@ -150,15 +167,18 @@ public class ImportPage : UserControl
 
         progress.IsVisible = false;
         pickBtn.IsEnabled = true;
-        summary.Text = $"Imported {ok} asset(s)" + (failed > 0 ? $", {failed} failed:\n" + string.Join("\n", errors) : ".") +
-                       (ok > 0 ? "\nChanges are pending: go to Asset Info and tap Apply / Save as." : "");
         matches.Clear();
         matchList.ItemsSource = null;
+        matchCard.IsVisible = false;
+
+        string text = $"Imported {ok} asset(s)" + (failed > 0 ? $", {failed} failed:\n" + string.Join("\n", errors) : ".") +
+                      (ok > 0 ? "\nChanges are pending: open the Assets tab and tap Apply / Save as." : "");
+        Ui.SetBanner(resultBanner, text, failed > 0 && ok == 0 ? TabStatus.Error : TabStatus.Ready);
+        resultBanner.IsVisible = true;
 
         if (ok > 0)
         {
             session.SetStatus(TabId.Import, TabStatus.Ready, $"Imported {ok} asset(s)");
-            // Asset Info and Textures reload and show the pending changes
             session.SetStatus(TabId.AssetInfo, TabStatus.Ready, session.GetMessage(TabId.AssetInfo));
         }
     }
